@@ -462,13 +462,16 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         )}
       </div>
 
-      {(acq === null || acq.state === 'idle') ? (
-        <div className={css.acqRow}>
-          <button type="button" className={css.autoBtn} onClick={() => { void startAcquire() }} disabled={acqBusy || saving || pendingSave}>
-            {acqBusy ? '启动浏览器…' : '🖥 自动获取 Cookie（推荐）'}
-          </button>
-          <span className={css.acqTip}>弹出浏览器窗口，扫码登录后自动保存</span>
-        </div>
+      {(acq === null || acq.state === 'idle' || acq.state === 'saved') ? (
+        <>
+          {acq?.state === 'saved' && <div className={css.acqStatus}>✓ 上次已自动获取并保存 Cookie</div>}
+          <div className={css.acqRow}>
+            <button type="button" className={css.autoBtn} onClick={() => { void startAcquire() }} disabled={acqBusy || saving || pendingSave}>
+              {acqBusy ? '启动浏览器…' : acq?.state === 'saved' ? '重新自动获取 Cookie' : '🖥 自动获取 Cookie（推荐）'}
+            </button>
+            <span className={css.acqTip}>弹出浏览器窗口，扫码登录后自动保存</span>
+          </div>
+        </>
       ) : acq.state === 'acquiring' ? (
         <div className={css.acqPanel}>
           <div className={css.acqStatus}>正在登录… 请在弹出的浏览器窗口完成登录（扫码 / 账号）</div>
@@ -479,8 +482,6 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
             <button type="button" className={css.cancelBtn} onClick={() => { void cancelAcquire() }}>取消</button>
           </div>
         </div>
-      ) : acq.state === 'saved' ? (
-        <div className={css.acqStatus}>✓ 已自动获取并保存 Cookie</div>
       ) : (
         <div className={css.acqPanel}>
           <div className={css.error}>{acq.error ?? '自动获取失败'}</div>

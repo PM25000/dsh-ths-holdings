@@ -198,15 +198,19 @@ describe('login completion in the settings card', () => {
     assert.deepEqual(h.fundWrites, ['recovered-fund'])
   })
 
-  it('runs completion again for a new login after the previous run completed', async t => {
+  it('can restart and complete automatic login when a saved Cookie still gets 403', async t => {
     const h = await card(t)
     await h.toggle()
     await h.click('自动获取 Cookie')
-    h.host.status = { state: 'saved', cleanup_pending: true }
+    const blocked = { configured: true, valid: false, reason: 'blocked', error: '暂时无法验证登录状态，请稍后重试' }
+    h.verifications.push(Promise.resolve(blocked), Promise.resolve(blocked))
+    h.host.status = { state: 'saved' }
     h.host.fund = 'first-fund'
     await h.tick()
-    await h.click('重试清理')
-    await h.click('自动获取 Cookie')
+    assert.match(h.text(), /已自动获取并保存 Cookie/)
+    assert.match(h.text(), /稍后重试/)
+    await h.click('重新自动获取 Cookie')
+    assert.match(h.text(), /正在登录/)
     h.host.status = { state: 'saved' }
     h.host.fund = 'second-fund'
     await h.tick()
