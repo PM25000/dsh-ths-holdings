@@ -7,7 +7,7 @@
  */
 
 import type { ChartPoint, Stats } from './types.ts'
-import { fetchLedger, type FetchLike } from './transport.ts'
+import { DEFAULT_REQUEST_TIMEOUT_MS, fetchLedger, isTokenSuspectedStale, type FetchLike } from './transport.ts'
 export type { FetchLike } from './transport.ts'
 
 /** The P&L intraday time_share endpoint. */
@@ -18,7 +18,7 @@ export const INDEX_URL = 'https://tzzb.10jqka.com.cn/caishen_httpserver/tzzb/cai
 export const ACCOUNT_LIST_URL = 'https://tzzb.10jqka.com.cn/caishen_httpserver/tzzb/caishen_fund/pc/account/v1/account_list'
 
 /** The browser User-Agent the request presents. */
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36'
 
 /** The two ledger endpoints the plugin queries for one snapshot. */
 export interface Endpoints {
@@ -39,6 +39,12 @@ interface PostOk<T> {
 interface PostFail {
   readonly ok: false
   readonly tokenExpired: boolean
+  /**
+   * The gateway refused a request that had already waited out the rate-limit
+   * cooldown, which means the stored `v` is no longer accepted and must be
+   * minted again.
+   */
+  readonly tokenStale?: boolean
   readonly error: string
 }
 
@@ -66,6 +72,7 @@ async function postForm<T>(
   payload: string,
   cookie: string,
   signal: AbortSignal,
+  spacingMs?: number,
 ): Promise<PostResult<T>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/x-www-form-urlencoded',
@@ -77,7 +84,7 @@ async function postForm<T>(
   }
   let response: Response
   try {
-    response = await fetchLedger(fetchImpl, url, { signal, method: 'POST', headers, body: payload, redirect: 'manual' })
+    response = await fetchLedger(fetchImpl, url, { signal, method: 'POST', headers, body: payload, redirect: 'manual' }, { spacingMs })
   } catch {
     return { ok: false, tokenExpired: false, error: '数据暂时无法获取，稍后自动重试' }
   }
@@ -88,7 +95,10 @@ async function postForm<T>(
     return { ok: false, tokenExpired: true, error: '登录状态已失效，请在设置中重新登录' }
   }
   if (response.status === 403) {
-    return { ok: false, tokenExpired: false, error: '数据暂时无法获取，稍后自动重试' }
+    // The token has spent its request quota. A new `v` restores service
+    // immediately (measured 3/3), so this is never something to wait out: it is
+    // pending work the host is already doing.
+    return { ok: false, tokenExpired: false, tokenStale: true, error: '正在自动更新登录令牌…' }
   }
   if (!response.ok) {
     return { ok: false, tokenExpired: false, error: `请求失败 (HTTP ${response.status})` }
@@ -185,7 +195,7 @@ function parsePortfolios(body: { ex_data?: { common?: ReadonlyArray<Record<strin
  * across YAML lines and the read inserts a space at each break.
  * @param fetchImpl - executor override for tests; defaults to the global fetch.
  */
-export async function listPortfolios(cookie: string, user_id: string, fetchImpl: FetchLike = defaultFetch): Promise<readonly Portfolio[]> {
+export async function listPortfolios(cookie: string, user_id: string, fetchImpl: FetchLike = defaultFetch, spacingMs?: number): Promise<readonly Portfolio[]> {
   const payload = `terminal=1&version=0.0.0&userid=${user_id}&user_id=${user_id}`
   try {
     const response = await fetchLedger(fetchImpl, ACCOUNT_LIST_URL, {
@@ -193,7 +203,7 @@ export async function listPortfolios(cookie: string, user_id: string, fetchImpl:
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA, Cookie: normalizeCookie(cookie) },
       body: payload,
       redirect: 'manual',
-    })
+    }, { spacingMs })
     if (REDIRECT_STATUSES.has(response.status) || response.status === 401 || response.status === 403 || !response.ok) return []
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const body = (await response.json()) as any
@@ -217,6 +227,7 @@ export async function verifyCookie(
   cookie: string | undefined,
   user_id?: string,
   fetchImpl: FetchLike = defaultFetch,
+  spacingMs?: number,
 ): Promise<VerifyResult> {
   if (cookie === undefined || cookie.length === 0) {
     return { valid: false, reason: 'missing', error: '未配置 Cookie（请粘贴或自动获取）' }
@@ -233,7 +244,7 @@ export async function verifyCookie(
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA, Cookie: normalized },
       body: `terminal=1&version=0.0.0&userid=${uid}&user_id=${uid}`,
       redirect: 'manual',
-    })
+    }, { spacingMs })
   } catch {
     return { valid: false, reason: 'http', error: '暂时无法验证登录状态，请稍后重试' }
   }
@@ -241,7 +252,9 @@ export async function verifyCookie(
     return { valid: false, reason: 'redirected', error: `接口重定向未跟随 (HTTP ${response.status})` }
   }
   if (response.status === 403) {
-    return { valid: false, reason: 'blocked', error: '暂时无法验证登录状态，请稍后重试', hint: '现有 Cookie 已保留，稍后再次验证' }
+    // The `v` has spent its quota; the host is already minting a replacement,
+    // so report pending work rather than a wait the user could act on.
+    return { valid: false, reason: 'blocked', error: '正在自动更新登录令牌…' }
   }
   if (response.status === 401) {
     return { valid: false, reason: 'expired', error: 'Cookie 已过期（Token 无效），请重新登录获取', hint: '点击「自动获取 Cookie」或重新粘贴' }
@@ -289,6 +302,12 @@ export interface CollectStatsInput extends Endpoints {
   readonly signal?: AbortSignal
   /** Clock override for tests; defaults to `new Date()`. */
   readonly now?: () => Date
+  /**
+   * Test seam for the transport's inter-request spacing gate. Production leaves
+   * this undefined so rate-limit spacing applies; tests that assert against a
+   * short deadline set it to `0`.
+   */
+  readonly spacingMs?: number
 }
 
 /**
@@ -299,7 +318,7 @@ export interface CollectStatsInput extends Endpoints {
 export async function collectStats(input: CollectStatsInput): Promise<Stats> {
   const fetchImpl = input.fetchImpl ?? defaultFetch
   const now = input.now ?? (() => new Date())
-  const signal = input.signal ?? AbortSignal.timeout(input.requestTimeoutMs ?? 15_000)
+  const signal = input.signal ?? AbortSignal.timeout(input.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS)
   if (input.cookie === undefined || input.cookie.length === 0) {
     return {
       pnl_pct: 0,
@@ -318,6 +337,7 @@ export async function collectStats(input: CollectStatsInput): Promise<Stats> {
   let shPct = 0
   let error = ''
   let tokenExpired = false
+  let tokenStale = false
   let indexUnavailable = false
 
   const cookie = normalizeCookie(input.cookie)
@@ -325,7 +345,11 @@ export async function collectStats(input: CollectStatsInput): Promise<Stats> {
   // `userid` field so the plugin works without a separate `user_id` config.
   const user_id = input.user_id.length > 0 ? input.user_id : (cookieField(cookie, 'userid') ?? '')
 
-  const pnl = await postForm<PnlBody>(fetchImpl, input.pnlUrl, pnlPayload({ user_id, fund_key: input.fund_key }), cookie, signal)
+  // Both quotes start together: they are independent, and running them serially
+// doubled the wait whenever either request met a refusal. The transport's
+// spacing gate still orders them on the wire.
+  const indexPending = postForm<IndexBody>(fetchImpl, input.indexUrl, indexPayload({ user_id }), cookie, signal, input.spacingMs)
+  const pnl = await postForm<PnlBody>(fetchImpl, input.pnlUrl, pnlPayload({ user_id, fund_key: input.fund_key }), cookie, signal, input.spacingMs)
   if (pnl.ok) {
     if (String(pnl.body.error_code) !== '0') {
       error = '账本拒绝请求，请检查登录和账本设置'
@@ -345,22 +369,27 @@ export async function collectStats(input: CollectStatsInput): Promise<Stats> {
     }
   } else {
     tokenExpired = pnl.tokenExpired
+    tokenStale = pnl.tokenStale === true
     error = pnl.error
   }
 
-  if (error === '') {
-    const index = await postForm<IndexBody>(fetchImpl, input.indexUrl, indexPayload({ user_id }), cookie, signal)
-    indexUnavailable = true
-    if (index.ok && String(index.body.error_code) === '0' && Array.isArray(index.body.ex_data)) {
-      for (const item of index.body.ex_data) {
-        if (!isRecord(item)) continue
-        if (item.zqdm !== '1A0001') continue
-        const price = finiteNumber(item.xianjia)
-        const prev = finiteNumber(item.zuoshou)
-        if (price !== undefined && price > 0 && prev !== undefined && prev > 0) { shPct = Math.round(((price - prev) / prev) * 10000) / 100; indexUnavailable = false }
-        break
-      }
+  // The quote already ran alongside the P&L, so its result is read here even
+  // when the P&L failed: a usable index is worth showing on its own.
+  const index = await indexPending
+  indexUnavailable = true
+  if (index.ok && String(index.body.error_code) === '0' && Array.isArray(index.body.ex_data)) {
+    for (const item of index.body.ex_data) {
+      if (!isRecord(item)) continue
+      if (item.zqdm !== '1A0001') continue
+      const price = finiteNumber(item.xianjia)
+      const prev = finiteNumber(item.zuoshou)
+      if (price !== undefined && price > 0 && prev !== undefined && prev > 0) { shPct = Math.round(((price - prev) / prev) * 10000) / 100; indexUnavailable = false }
+      break
     }
+  } else if (!index.ok && index.tokenExpired) {
+    // The session is genuinely gone; surface it so the host can re-authenticate.
+    tokenExpired = true
+    error = index.error
   }
 
   return {
@@ -371,6 +400,7 @@ export async function collectStats(input: CollectStatsInput): Promise<Stats> {
     updated_at: now().toISOString(),
     error,
     token_expired: tokenExpired,
+    ...(tokenStale || isTokenSuspectedStale() ? { token_stale: true } : {}),
     ...(indexUnavailable ? { index_unavailable: true } : {}),
   }
 }

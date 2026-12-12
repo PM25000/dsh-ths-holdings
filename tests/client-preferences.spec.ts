@@ -19,7 +19,7 @@ const sources = new Map(await Promise.all(['Preferences', 'StockPnlCard', 'compo
 
 class Form {
   state: ConfigFormSnapshot<CardPreferences> = {
-    status: 'ready', value: { pollMs: 20_000, showCard: true },
+    status: 'ready', value: { pollMs: 60_000, showCard: true },
     base: {}, user: {}, revision: 1, writable: true,
   }
   listeners = new Set<() => void>()
@@ -50,7 +50,7 @@ function components() {
       if (url === '/api/stock-pnl/selection') return {ok:true,json:async()=>({fund_key:''})}
       pnlRequests++
       if (failed) throw new Error('offline')
-      return { ok: true, json: async () => ({ pnl_pct: 1, pnl_yk: 10, sh_pct: 0, chart_data: [], updated_at: '2026-10-18T01:00:00Z', error: '', token_expired: false, poll_ms: 20_000 }) }
+      return { ok: true, json: async () => ({ pnl_pct: 1, pnl_yk: 10, sh_pct: 0, chart_data: [], updated_at: '2026-10-18T01:00:00Z', error: '', token_expired: false, poll_ms: 60_000 }) }
     },
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} }, AbortController,
     setTimeout: (callback: () => void, ms: number) => { timers.set(++id, { callback, ms }); return id },
@@ -111,9 +111,9 @@ it('uses accepted polling preferences live, retains a good snapshot, and stops p
   await act(async () => { view = TestRenderer.create(React.createElement(h.StockPnlOverlay, { preferences: form, onSaveCookie: async () => {}, onSaveFundKey: async () => {} })) })
   t.after(async () => { await act(async () => view.unmount()) })
   assert.equal(h.requests(), 0)
-  await act(async () => form.update({ status: 'ready', value: { pollMs: 20_000, showCard: true } }))
+  await act(async () => form.update({ status: 'ready', value: { pollMs: 60_000, showCard: true } }))
   assert.equal(h.requests(), 1)
-  assert.deepEqual([...h.timers.values()].map(timer => timer.ms), [20_000])
+  assert.deepEqual([...h.timers.values()].map(timer => timer.ms), [60_000])
   const updated = view.root.findByProps({ className: 'footer' }).children.join('')
   h.fail()
   await act(async () => form.update({ value: { pollMs: 5000, showCard: true } }))

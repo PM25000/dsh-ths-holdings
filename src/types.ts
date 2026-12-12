@@ -29,6 +29,12 @@ export interface Stats {
   readonly error: string
   /** True when the ledger explicitly requires reauthentication (HTTP 401). */
   readonly token_expired: boolean
+  /**
+   * The gateway refused a request that had already waited out the rate-limit
+   * cooldown. A fresh `v` restores service (measured 8/10 versus 0/10 for the
+   * stale one), so this is the signal that schedules a silent token refresh.
+   */
+  readonly token_stale?: boolean
 }
 
 /** One ledger portfolio account, as reported by the verify endpoint. */
@@ -38,8 +44,16 @@ export interface VerifyPortfolio {
   readonly brokername: string
 }
 
-/** The `/api/stock-pnl/verify` payload: whether a usable Cookie is stored. */
+/** Which source is selected and whether MCP credentials can be tried again. */
+export interface ConnectionView {
+  readonly source: 'cookie' | 'mcp'
+  readonly mcp_saved: boolean
+}
+
+/** The `/api/stock-pnl/verify` payload: connectivity for the selected source. */
 export interface VerifyView {
+  readonly source?: ConnectionView['source']
+  readonly mcp_saved?: boolean
   /** Distinguishes a temporary rejection from an invalid login. */
   readonly reason?: string
   /** True when the credential reference holds a non-empty Cookie. */

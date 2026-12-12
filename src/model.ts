@@ -6,12 +6,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { BUNDLED_SKILL_RANK, type SkillProvider } from '@deepseek-ai/dsh-skill'
 import { parse } from 'yaml'
-import { LedgerClient } from './ledger.ts'
+import type { LedgerClient } from './ledger.ts'
 import { pnlSchema, portfoliosSchema, positionsSchema } from './report-schema.ts'
 
 export const name = 'ths-portfolio-model'
 export const inject = ['tools', 'skills']
-export interface Config { client: LedgerClient }
+export interface Config { client: Pick<LedgerClient, 'list' | 'positions' | 'pnl'> }
 /** Skill is loaded relative to the installed module, never cwd or a user profile. */
 export async function apply(ctx: Context, config: Config): Promise<void> {
   const path = fileURLToPath(new URL('../skills/ths-portfolio-report/SKILL.md', import.meta.url))
@@ -52,9 +52,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }))
   ctx.tools.register(defineTool({
     name: 'ths_get_pnl',
-    description: '只读查询所选账本整体分时盈亏。day_pct 和 points.pct 已是百分数，不能再乘100。与持仓行日盈亏合计分别展示，不强制相等。查询日期不能代替行情日期。',
+    description: '只读查询所选账本整体今日盈亏。官方 MCP 返回日度数据和明确的行情日期，分时点暂不可用；Cookie 数据源可返回分时点。day_pct 和 points.pct 已是百分数。与持仓行日盈亏合计分别展示。',
     parameters, output: { schema: pnlSchema, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     execute: (args, exec) => config.client.pnl(exec.signal, args.portfolio_id),
-    presentCall: () => ({ card: 'generic', title: '查询账本分时盈亏', kind: 'read' }),
+    presentCall: () => ({ card: 'generic', title: '查询账本今日盈亏', kind: 'read' }),
   }))
 }

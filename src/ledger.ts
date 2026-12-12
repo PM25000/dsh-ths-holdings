@@ -6,7 +6,7 @@ import type { PnlResult, PortfoliosResult, PositionsResult } from './report-sche
 
 const D = Decimal.clone({ precision: 40 })
 const BASE = 'https://tzzb.10jqka.com.cn/caishen_httpserver/tzzb/caishen_fund/'
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36'
 export interface LedgerConfig {
   cookieEnv: string
   fundKeyEnv: string
@@ -67,6 +67,12 @@ export class LedgerClient {
     private readonly credentials: CredentialReader,
     private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init),
     private readonly now: () => Date = () => new Date(),
+    /**
+     * Test seam for the transport's inter-request spacing gate. Production
+     * leaves this undefined so the rate-limit spacing applies; tests that drive
+     * their own clock set it to `0` to keep their deadlines meaningful.
+     */
+    private readonly spacingMs?: number,
   ) {}
   private async read(ref: string, signal: AbortSignal): Promise<string | undefined> {
     abort(signal)
@@ -99,7 +105,7 @@ export class LedgerClient {
     abort(signal)
     let response: Response
     try {
-      response = await fetchLedger(this.fetchImpl, url, { method: 'POST', headers, body, signal }, { retryTransient: true })
+      response = await fetchLedger(this.fetchImpl, url, { method: 'POST', headers, body, signal }, { retryTransient: true, spacingMs: this.spacingMs })
     } catch {
       abort(signal)
       throw new LedgerError('NETWORK_ERROR', '账本网络请求失败')

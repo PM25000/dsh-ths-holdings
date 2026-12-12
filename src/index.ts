@@ -3,8 +3,8 @@ import { Service, type Context, type Fiber } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { apply as applyCard } from './card.ts'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { LedgerClient } from './ledger.ts'
-import { apply as mountHost, resolveConfig, resolveCredential, type Config as HostConfig, type LiveConfig } from './host.ts'
+import type { SourceLedger } from './mcp-ledger.ts'
+import { apply as mountHost, createSourceLedger, resolveConfig, type Config as HostConfig, type LiveConfig } from './host.ts'
 export { Config, ROUTE_PATH, type LiveConfig, type RouteStats } from './host.ts'
 export const name = 'ths-holdings'
 export const inject = ['loader', 'webServer', 'credentials']
@@ -16,7 +16,7 @@ declare module '@deepseek-ai/cordis' {
 
 /** One service instance owns component leases, live routes and notifications. */
 export class HoldingsRuntime extends Service {
-  readonly ledger: LedgerClient
+  readonly ledger: SourceLedger
   private readonly leases = new Map<Context, Component>()
   private readonly listeners = new Set<(state: ComponentState) => void>()
   private session?: Fiber
@@ -31,7 +31,7 @@ export class HoldingsRuntime extends Service {
       const entry = [...(ctx.get('loader')?.entries() ?? [])].find(row => row.options.id === 'ths-holdings')
       return Reflect.get(entry?.options.config ?? this.cardConfig ?? fallback, key)
     } })
-    this.ledger = new LedgerClient(resolveConfig(this.config), ref => resolveCredential(ctx, ref))
+    this.ledger = createSourceLedger(ctx, resolveConfig(this.config), () => this.changed())
     const streams = new Set<Parameters<WebRoute['handler']>[1]>()
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/stock-pnl/components', handler: (req, res) => {
       if (req.method !== 'GET') { res.writeHead(405); res.end(); return }
@@ -60,7 +60,7 @@ export class HoldingsRuntime extends Service {
   private synchronize(): Promise<void> {
     const next = this.queue.then(async () => {
       if (this.leases.size && !this.session) {
-        const fork = this.owner.plugin({ name: 'ths-ledger-session', apply: child => mountHost(child, this.config, () => this.changed()) })
+        const fork = this.owner.plugin({ name: 'ths-ledger-session', apply: child => mountHost(child, this.config, () => this.changed(), this.ledger) })
         this.session = fork.ctx.fiber
         await fork
       } else if (!this.leases.size && this.session) {

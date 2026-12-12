@@ -29,5 +29,7 @@ export function fixture(options: {
     return new Response(JSON.stringify(body), { status: 200 })
   }
   const credentials = async (ref: string) => ref === 'TEST_COOKIE' ? 'userid=test-user; sid=private-cookie-value' : options.selected
-  return { seen, fetchImpl, client: new LedgerClient(config, credentials, fetchImpl, () => new Date('2026-10-18T00:00:00Z')) }
+  // `spacingMs: 0` disables the transport's rate-limit gate: these cases drive
+  // their own clock and assert against short deadlines.
+  return { seen, fetchImpl, client: new LedgerClient(config, credentials, fetchImpl, () => new Date('2026-10-18T00:00:00Z'), 0) }
 }

@@ -12,7 +12,7 @@ English | [中文](README.zh.md)
 
 A **Tonghuashun holdings plugin** providing a floating **position P&L card** and a **portfolio report Skill** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) Desktop and Web. It automatically syncs your **real portfolio data** from the [Tonghuashun investment-ledger](https://tzzb.10jqka.com.cn) (同花顺投资账本) — no manual stock picking. Displays **今日盈亏** (today's P&L), **上证指数** (Shanghai Composite Index), and an intraday mini chart, all in the A-share red-up/green-down convention.
 
-Unlike watchlist tools, this plugin reads your **actual positions** and shows your **real profit & loss** — both as a percentage and as a yuan amount — updating every 20 seconds.
+Unlike watchlist tools, this plugin reads your **actual positions** and shows your **real profit & loss** — both as a percentage and as a yuan amount — updating every 60 seconds by default.
 
 ## Screenshots
 
@@ -56,17 +56,23 @@ The plugin details page provides two independent component switches:
 
 Both share the saved sign-in and portfolio selection. Enable either or both. All existing **⚙ card settings remain available**. With only the Skill enabled, sign in and choose a portfolio under **Settings → Tonghuashun holdings → Sign-in and portfolio**.
 
-**Recommended — auto-acquire:**
+**Official MCP**
+
+Open the card settings and choose **连接同花顺官方 MCP（没有分时图）**. Open Tonghuashun's authorization page on first use or when access expires. Select a portfolio if there is more than one. The card displays daily P&L and Shanghai Composite data. An intraday chart is currently unavailable through this source.
+
+Switching back to Cookie preserves the MCP authorization. When you switch to MCP again, the plugin checks or refreshes the saved authorization first. In MCP mode, you can save a backup Cookie under **备用 Cookie** while keeping your current MCP source and portfolio.
+
+**Backup — auto-acquire Cookie**
 
 1. Open DSH Desktop or Web and click **⚙** on the card.
-2. Click **🖥 自动获取 Cookie（推荐）** — a system browser window opens (Edge / Chrome — the first installed one wins).
+2. With Cookie selected, click **自动获取 Cookie** to open Edge or Chrome.
 3. Sign in to the Tonghuashun investment ledger in that window (QR code / account).
 4. When the sign-in succeeds the window closes itself, the Cookie is saved automatically, and the card refreshes with your portfolio.
 5. The plugin auto-discovers your portfolio — if you have several, pick one from the dropdown. Done.
 
 Click **立即更新数据** in the expanded ⚙ settings to fetch P&L and the index immediately using the saved sign-in and selected portfolio. The button shows a loading state during the request; failures retain previous successful values and their original update time.
 
-Open **Settings → Tonghuashun holdings** in DSH to change the refresh interval (default: 20000 ms, or 20 seconds) and card visibility. Click **Save** to apply changes immediately and retain them after restart. Hiding the card stops its automatic refresh without disabling the Skill. The **Tonghuashun holdings plugin** card component switch controls whether the card feature is loaded; chat queries and scheduled reports require the **Portfolio report Skill** component to be enabled.
+Open **Settings → Tonghuashun holdings** in DSH to change the refresh interval (default: 60000 ms, or 60 seconds) and card visibility. Click **Save** to apply changes immediately and retain them after restart. Hiding the card stops its automatic refresh without disabling the Skill. The **Tonghuashun holdings plugin** card component switch controls whether the card feature is loaded; chat queries and scheduled reports require the **Portfolio report Skill** component to be enabled.
 
 **Manual (backup):**
 
@@ -74,8 +80,8 @@ Open **Settings → Tonghuashun holdings** in DSH to change the refresh interval
 2. **Click the browser's top-right menu → More tools → Developer tools** (`…` in Edge, `⋮` in Chrome). F12 may have no effect on this page; open the tools through the browser menu.
 3. **Keep developer tools open**, select **Network**, then refresh the ledger page to record requests.
 4. Select a page or ledger API request to **`tzzb.10jqka.com.cn`**. Under **Headers → Request Headers**, copy the complete **Cookie** value. Copy only the `name=value; name2=value2` portion, without the `Cookie:` prefix; do not copy a response's `Set-Cookie` header.
-5. Return to DSH Desktop or Web — click **⚙**, paste the cookie into **STOCK_PNL_COOKIE** → **save**.
-6. The card validates the saved cookie immediately — it shows **✓ valid** or **✗ invalid** (with the reason/hint).
+5. Back in DSH, open the card settings, expand **手动粘贴 Cookie** or **备用 Cookie**, paste the Cookie, and click **保存 Cookie**.
+6. When using the Cookie source, check the connection status shown in the card settings.
 
 If the page reports that developer tools are unsupported, first check whether Network has already recorded a ledger request with a Cookie header. If no usable Cookie is available, use auto-acquire above. Keep developer tools open while inspecting cookies manually.
 
@@ -142,6 +148,14 @@ Have the assistant confirm the portfolio name and next run time. Scheduled repor
 - **Auto-acquire uses a system browser** — no Playwright installation is needed. Edge or Chrome must be installed and the host must have a visible desktop session; otherwise use manual paste.
 - Reports currently support ordinary CNY portfolios holding Shanghai/Shenzhen stocks and ETFs. Margin accounts, short positions, B shares and other markets are outside the supported scope.
 - Enter login information only in plugin settings, not in chat or scheduled prompts.
+
+## Star History
+
+[![Star History Chart for PM25000/dsh-ths-holdings](https://api.star-history.com/svg?repos=PM25000/dsh-ths-holdings&type=Date)](https://www.star-history.com/?repos=PM25000%2Fdsh-ths-holdings&type=date)
+
+## npm Download History
+
+[![Cumulative npm downloads for dsh-ths-holdings](assets/npm-download-history.svg)](https://www.npmjs.com/package/dsh-ths-holdings)
 
 ## License
 

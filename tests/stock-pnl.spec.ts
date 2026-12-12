@@ -12,7 +12,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
@@ -24,9 +24,13 @@ import WebServer from '@deepseek-ai/dsh-host-webserver'
 import * as uiStockPnl from '../src/index.ts'
 import * as card from '../src/card.ts'
 import { collectStats, cookieField, verifyCookie, type FetchLike } from '../src/fetch.ts'
+import { resetLedgerThrottle as resetLedgerBreaker } from '../src/transport.ts'
 
 const FIXED_NOW = () => new Date('2026-05-26T06:00:00Z')
 const COOKIE_ENV = 'STOCK_PNL_COOKIE'
+
+// The rate-limit breaker is module-wide, so each case starts with it closed.
+beforeEach(() => { resetLedgerBreaker() })
 
 /** Wrap any JSON as a fetch-style Response. */
 function jsonResponse(body: unknown, status = 200): Response {
@@ -51,14 +55,18 @@ describe('collectStats', () => {
     user_id: '825299250',
     fund_key: '172074074',
     now: FIXED_NOW,
+    // These cases drive their own clock and assert short deadlines, so the
+    // transport's rate-limit spacing gate is disabled.
+    spacingMs: 0,
   }
 
   it('normalizes a successful P&L and index fetch without a redirect-following request', async () => {
+    // Both quotes are issued concurrently, so responses are keyed by URL rather
+    // than by arrival order.
     const initList: RequestInit[] = []
-    const queue = [PNL_BODY, INDEX_BODY]
-    const fetchImpl: FetchLike = async (_url, init) => {
+    const fetchImpl: FetchLike = async (url, init) => {
       initList.push(init)
-      return jsonResponse(queue.shift())
+      return jsonResponse(url.endsWith('/pnl') ? PNL_BODY : INDEX_BODY)
     }
     const stats = await collectStats({ ...base, fetchImpl })
     assert.equal(stats.error, '')
@@ -275,7 +283,7 @@ describe('real Loader composition', () => {
     assert.equal(stats.token_expired, false)
     assert.equal(stats.pnl_pct, 2.5)
     assert.equal(stats.sh_pct, 1)
-    assert.equal(stats.poll_ms, 20000)
+    assert.equal(stats.poll_ms, 60000)
     assert.ok((ledgerCookie)?.includes('sid=test-secret'))
 
     assert.equal((await fetch(`http://127.0.0.1:${String(port)}/no/such/route`)).status, 404)
@@ -284,14 +292,20 @@ describe('real Loader composition', () => {
 
 
 describe('card gateway recovery', () => {
-  const base = { pnlUrl: 'https://ledger.test/pnl', indexUrl: 'https://ledger.test/index', cookie: 'userid=test; sid=private', cookieEnv: COOKIE_ENV, user_id: '', fund_key: 'test', now: FIXED_NOW }
-  it('keeps a sustained refusal distinct from login expiry and never exposes its body', async () => {
+  const base = { pnlUrl: 'https://ledger.test/pnl', indexUrl: 'https://ledger.test/index', cookie: 'userid=test; sid=private', cookieEnv: COOKIE_ENV, user_id: '', fund_key: 'test', now: FIXED_NOW, spacingMs: 0 }
+  it('reports a refusal as pending token work and never exposes its body', async () => {
+    resetLedgerBreaker()
     let calls = 0
     const stats = await collectStats({ ...base, fetchImpl: async () => { calls++; return new Response('Nginx forbidden private-cookie', { status: 403 }) } })
-    assert.equal(calls, 3); assert.equal(stats.token_expired, false)
-    assert(stats.error.includes('稍后')); assert(!/403|Nginx|private-cookie/.test(stats.error))
-    const result = await verifyCookie(base.cookie, undefined, async () => new Response('private-cookie', { status: 403 }))
-    assert.equal(result.reason, 'blocked'); assert.equal(result.valid, false); assert(!result.hint?.includes('重新登录'))
+    // A refusal means the stored `v` spent its quota: it is flagged for refresh,
+    // NOT treated as an expired session, and the ledger's body never leaks.
+    assert.equal(calls, 2); assert.equal(stats.token_expired, false)
+    assert.equal(stats.token_stale, true)
+    assert(stats.error.includes('令牌')); assert(!/403|Nginx|private-cookie/.test(stats.error))
+
+    const result = await verifyCookie(base.cookie, undefined, async () => new Response('private-cookie', { status: 403 }), 0)
+    assert.equal(result.reason, 'blocked'); assert.equal(result.valid, false); assert.equal(result.hint, undefined)
+    resetLedgerBreaker()
   })
 })
 

@@ -7,14 +7,17 @@
  * STOCK_PNL_COOKIE and STOCK_PNL_FUND_KEY through the host credential seam.
  * Live data is component-local.
  */
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import css from './stock-pnl.module.css'
-import type { AcquireStatusView as AcquireStatus } from '../types.ts'
+import type { AcquireStatusView as AcquireStatus, ConnectionView, VerifyView } from '../types.ts'
+import { DEFAULT_POLL_MS } from '../preferences.ts'
 
 /** The `/api/stock-pnl` payload subset the card renders. */
 interface Snapshot {
+  source?: 'mcp'
+  quote_date?: string
   pnl_pct: number
   pnl_yk: number
   sh_pct: number
@@ -28,13 +31,10 @@ interface Snapshot {
   poll_ms: number
 }
 
-/** The `/api/stock-pnl/verify` payload subset the card renders. */
-interface VerifyView {
-  reason?: string
-  configured: boolean
-  valid: boolean
+interface McpLoginView {
+  state: 'idle' | 'authorizing' | 'connected' | 'failed'
+  url?: string
   error?: string
-  hint?: string
 }
 
 /** Business face injected at registration: the two credential-writing verbs. */
@@ -57,9 +57,6 @@ interface PortfolioInfo {
   readonly manualname: string
   readonly brokername: string
 }
-
-/** Bootstrap poll interval, used until the first response reports the host's `poll_ms`. */
-const DEFAULT_POLL_MS = 20_000
 
 /** Signed-percent display, A-share convention (red = profit, green = loss). */
 function signed(n: number): string {
@@ -139,6 +136,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   // Portfolio list and the currently selected fund_key.
   const [portfolios, setPortfolios] = useState<readonly PortfolioInfo[]>([])
   const [portfoliosLoading, setPortfoliosLoading] = useState(false)
+  const [portfoliosError, setPortfoliosError] = useState<string | null>(null)
   const [portfolioFundKey, setPortfolioFundKey] = useState(() => localStorage.getItem('stock-pnl-fund-key') ?? '')
   const [portfolioRefreshKey, setPortfolioRefreshKey] = useState(0)
   // Auto-acquire lifecycle: idle/acquiring/saved/failed plus a request guard.
@@ -146,10 +144,26 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   const completedAcquire = useRef(false)
   const acquireGeneration = useRef(0)
   const [acqBusy, setAcqBusy] = useState(false)
-  // Verify badge: whether the stored Cookie is accepted by the ledger.
+  const [refreshBusy, setRefreshBusy] = useState(false)
+  const [connection, setConnection] = useState<ConnectionView | null>(null)
   const [verify, setVerify] = useState<VerifyView | null>(null)
+  const [mcpLogin, setMcpLogin] = useState<McpLoginView>({ state: 'idle' })
+  const [mcpBusy, setMcpBusy] = useState(false)
+  const activeSource = connection?.source ?? verify?.source ?? (snapshot || verify ? snapshot?.source ?? 'cookie' : undefined)
+  const mcpActive = activeSource === 'mcp'
+  const mcpSaved = connection?.mcp_saved ?? verify?.mcp_saved ?? mcpActive
+  const activeVerification = verify && (verify.source ?? 'cookie') === activeSource ? verify : null
+  const verificationDeferred = activeVerification?.reason === 'blocked' || activeVerification?.reason === 'http'
+    || activeVerification?.reason === 'VERIFY_UNAVAILABLE'
+    || (mcpActive && activeVerification !== null && !activeVerification.valid && activeVerification.reason !== 'AUTH_REQUIRED')
   const verifyRequest = useRef(0)
   const mounted = useRef(false)
+  /**
+   * The host re-mints the ledger token whenever the gateway refuses the stored
+   * one. While that is in progress the snapshot reports a pending state rather
+   * than an error, so the card shows a neutral status instead of a failure.
+   */
+  const refreshing = refreshBusy || activeVerification?.reason === 'blocked'
   // Show the yuan amount (yk) instead of percentage when toggled.
   const [showAmount, setShowAmount] = useState(() => localStorage.getItem('stock-pnl-show-amount') === 'true')
   // Vertical position of the card's top edge, in viewport pixels; `null` keeps
@@ -158,6 +172,15 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   const cardRef = useRef<HTMLElement | null>(null)
   const dragRef = useRef<{ startY: number; startTop: number; moved: boolean } | null>(null)
   const suppressClick = useRef(false)
+  /**
+   * The top the user actually chose, before any viewport clamping.
+   *
+   * A taller card (settings open) has to be pushed up to stay on screen, but
+   * that push must not become the new resting place: when the card shrinks
+   * again it returns here, so opening and closing the panel leaves it where it
+   * was. `null` means the card is bottom-anchored and has no preference yet.
+   */
+  const preferredTop = useRef<number | null>(null)
 
   /** Begin a vertical drag from a handle; records the card's current top. */
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
@@ -174,7 +197,9 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     if (Math.abs(dy) > 4) drag.moved = true
     if (!drag.moved) return
     const height = cardRef.current?.offsetHeight ?? 40
-    setTop(Math.min(Math.max(drag.startTop + dy, 0), Math.max(0, window.innerHeight - height)))
+    const next = Math.min(Math.max(drag.startTop + dy, 0), Math.max(0, window.innerHeight - height))
+    preferredTop.current = next
+    setTop(next)
   }
 
   /** End the drag; a real drag suppresses the click the same gesture would fire. */
@@ -194,6 +219,40 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     mounted.current = true
     return () => { mounted.current = false; ++verifyRequest.current }
   }, [])
+
+  // A pinned card can grow after expanding or after opening its settings.
+  //
+  // The clamp is a *viewport* adjustment, not a move: when the card grows it is
+  // pushed up to stay on screen, and when it shrinks back it returns to the top
+  // the user chose. Holding the chosen top separately is what makes opening and
+  // closing the settings panel leave the card where it was.
+  useEffect(() => {
+    if (top === null || settingsOnly || cardRef.current === null) return
+    const card = cardRef.current
+    const clamp = (): void => {
+      const preferred = preferredTop.current
+      if (preferred === null) return
+      const limit = Math.max(0, window.innerHeight - card.offsetHeight)
+      setTop(Math.max(0, Math.min(preferred, limit)))
+    }
+    clamp()
+    const observer = new ResizeObserver(clamp)
+    observer.observe(card)
+    window.addEventListener('resize', clamp)
+    return () => { observer.disconnect(); window.removeEventListener('resize', clamp) }
+  }, [top, collapsed, settingsOnly])
+
+  // The panel changes height in the same commit as `editing`. A layout effect
+  // re-measures after the DOM has the new tree, so the restore sees the smaller
+  // height; a plain effect would still measure the taller panel and latch the
+  // clamp one step too high.
+  useLayoutEffect(() => {
+    if (top === null || settingsOnly || cardRef.current === null) return
+    const preferred = preferredTop.current
+    if (preferred === null) return
+    const limit = Math.max(0, window.innerHeight - cardRef.current.offsetHeight)
+    setTop(Math.max(0, Math.min(preferred, limit)))
+  }, [editing, settingsOnly, top === null])
 
   useEffect(() => {
     if (settingsOnly) return
@@ -221,10 +280,21 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         const next = (await response.json()) as Snapshot
         if (disposed) return
         interval = pollMs ?? (Number.isFinite(next.poll_ms) && next.poll_ms > 0 ? next.poll_ms : DEFAULT_POLL_MS)
-        if (next.error === '' && !next.index_unavailable) {
-          lastGood = next
-          previousSnapshot.current = next
+        if (next.source === 'mcp') {
+          lastGood = null
+          previousSnapshot.current = null
           setSnapshot(next)
+        } else if (next.error === '') {
+          // The quote can fail on its own (its request is separate from the
+          // P&L one). Keep the fresh P&L but carry the previous index and its
+          // timestamp forward, so a partial snapshot is neither discarded nor
+          // presented as fully fresh.
+          const withIndex = next.index_unavailable && lastGood !== null
+            ? { ...lastGood, pnl_pct: next.pnl_pct, pnl_yk: next.pnl_yk, chart_data: next.chart_data, poll_ms: next.poll_ms, stale: false }
+            : next
+          if (!withIndex.index_unavailable) lastGood = withIndex
+          previousSnapshot.current = withIndex
+          setSnapshot(withIndex)
         } else {
           setSnapshot(lastGood ? { ...lastGood, stale: true, error: next.error || '指数暂未更新，显示上次数据', token_expired: next.token_expired, poll_ms: next.poll_ms } : next)
         }
@@ -243,12 +313,24 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         }
       }
     }
-    // Manual updates share this generation's last successful snapshot and request guard.
-    updateData.current = tick
-    void tick()
+    // Manual updates share this generation's last successful snapshot and
+    // request guard. A click during an in-flight poll waits for that poll
+    // instead of being dropped: swallowing it made the button look dead
+    // whenever the background refresh happened to be running.
+    let pending: Promise<void> | undefined
+    const manualUpdate = async (): Promise<void> => {
+      if (disposed) return
+      if (running) await pending?.catch(() => {})
+      if (disposed) return
+      await tick()
+    }
+    updateData.current = manualUpdate
+    const poll = tick()
+    pending = poll
+    void poll
     return () => {
       disposed = true
-      if (updateData.current === tick) updateData.current = null
+      if (updateData.current === manualUpdate) updateData.current = null
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [refreshKey, pollMs, settingsOnly])
@@ -259,8 +341,9 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     const controller = new AbortController()
     void fetch('/api/stock-pnl/selection', { cache: 'no-store', signal: controller.signal }).then(async response => {
       if (!response.ok) return
-      const selected = await response.json() as { fund_key: string }
+      const selected = await response.json() as { fund_key: string } & Partial<ConnectionView>
       if (disposed) return
+      if (selected.source) setConnection({ source: selected.source, mcp_saved: selected.mcp_saved === true })
       setPortfolioFundKey(selected.fund_key)
       if (selected.fund_key) localStorage.setItem('stock-pnl-fund-key', selected.fund_key)
       else localStorage.removeItem('stock-pnl-fund-key')
@@ -286,10 +369,12 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
       if (!disposed) setAcq(current => generation === acquireGeneration.current && current === acq ? status : current)
     }).catch(() => {})
     setPortfoliosLoading(true)
+    setPortfoliosError(null)
     void (async () => {
       try {
         const resp = await fetch('/api/stock-pnl/portfolios')
-        if (disposed || !resp.ok) return
+        if (disposed) return
+        if (!resp.ok) throw new Error('暂时无法读取账本列表，请重试')
         const list = (await resp.json()) as readonly PortfolioInfo[]
         if (disposed) return
         setPortfolios(list)
@@ -303,7 +388,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
           setRefreshKey(k => k + 1)
         }
       } catch (error) {
-        if (!disposed) setSaveError(error instanceof Error ? error.message : '保存组合失败')
+        if (!disposed) setPortfoliosError(error instanceof Error ? error.message : '暂时无法读取账本列表，请重试')
       } finally {
         if (!disposed) setPortfoliosLoading(false)
       }
@@ -311,7 +396,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     return () => { disposed = true }
   }, [editing, portfolioRefreshKey])
 
-  /** Ask the host whether the stored Cookie is accepted by the ledger. */
+  /** Check connectivity for the source selected by the host. */
   const runVerify = async (): Promise<void> => {
     if (!mounted.current) return
     const request = ++verifyRequest.current
@@ -321,9 +406,50 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
       if (!resp.ok) return
       const view = (await resp.json()) as VerifyView
       // Both the request order and Cookie lifecycle must still match after reading the body.
-      if (mounted.current && request === verifyRequest.current && generation === acquireGeneration.current) setVerify(view)
+      if (!mounted.current || request !== verifyRequest.current || generation !== acquireGeneration.current) return
+      setVerify(view)
+      if (view.source) setConnection({ source: view.source, mcp_saved: view.mcp_saved ?? view.source === 'mcp' })
     } catch { /* keep the last accepted result until a current request succeeds */ }
   }
+
+  function refreshConnection(source: ConnectionView['source']): void {
+    ++verifyRequest.current
+    setVerify(null)
+    setConnection({ source, mcp_saved: true })
+    setPortfolios([])
+    setPortfoliosError(null)
+    setPortfolioRefreshKey(key => key + 1)
+    setRefreshKey(key => key + 1)
+  }
+
+  async function changeMcpLogin(action: 'start' | 'cancel' | 'disconnect'): Promise<void> {
+    if (mcpBusy) return
+    setMcpBusy(true)
+    try {
+      const response = await fetch(`/api/stock-pnl/mcp/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      if (!response.ok) throw new Error()
+      const next = await response.json() as McpLoginView
+      setMcpLogin(next)
+      if (action === 'disconnect') refreshConnection('cookie')
+      else if (next.state === 'connected') refreshConnection('mcp')
+    } catch { setMcpLogin({ state: 'failed', error: '同花顺授权操作失败，请重试。' }) }
+    finally { setMcpBusy(false) }
+  }
+
+  useEffect(() => {
+    if (mcpLogin.state !== 'authorizing') return
+    let disposed = false
+    const poll = window.setInterval(() => {
+      void fetch('/api/stock-pnl/mcp/status', { cache: 'no-store' }).then(async response => {
+        if (!response.ok) return
+        const next = await response.json() as McpLoginView
+        if (disposed || next.state === 'authorizing') return
+        setMcpLogin(next)
+        if (next.state === 'connected') refreshConnection('mcp')
+      }).catch(() => {})
+    }, 1500)
+    return () => { disposed = true; window.clearInterval(poll) }
+  }, [mcpLogin.state])
 
   /** Ignore responses from requests preceding a new login, cancellation, or manual save. */
   const applyAcquireStatus = (st: AcquireStatus, generation: number): void => {
@@ -388,6 +514,29 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     }
   }
 
+  /**
+   * Ask the host to re-mint the ledger token windowlessly. The stored `userid`
+   * and session ticket are preserved; only the `v` field is replaced.
+   */
+  const refreshToken = async (): Promise<void> => {
+    setRefreshBusy(true)
+    setSaveError('')
+    try {
+      const resp = await fetch('/api/stock-pnl/refresh-token')
+      const body = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+      if (!resp.ok || body.ok !== true) {
+        setSaveError(body.error ?? '令牌刷新失败，请稍后重试')
+        return
+      }
+      // Re-verify so the connection row reflects the refreshed credential.
+      void runVerify()
+    } catch {
+      setSaveError('令牌刷新失败，请稍后重试')
+    } finally {
+      setRefreshBusy(false)
+    }
+  }
+
   // Keep pending saves and late profile cleanup visible after the login flow ends.
   const acquiring = acq?.state === 'acquiring'
   const pendingSave = acq?.pending_save === true
@@ -426,6 +575,11 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     try {
       const cookieValue = draft.replace(/\s+/g, '')
       if (cookieValue.length > 0) await onSaveCookie(cookieValue)
+      if (mcpActive) {
+        setSaved(true)
+        setDraft('')
+        return
+      }
       // Cookie changed — clear stored fund_key so the next portfolio load
       // auto-selects the first account of the fresh session.
       localStorage.removeItem('stock-pnl-fund-key')
@@ -449,67 +603,115 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
 
   const settingsPanel = (
     <div className={css.settings}>
-      <div className={css.settingsHeader}>
-        <label className={css.settingsLabel} htmlFor={cookieId}>STOCK_PNL_COOKIE</label>
-        {verify !== null && (
-          <span
-            className={clsx(css.badge, !verify.configured || verify.reason === 'blocked' ? css.badgeMuted : verify.valid ? css.badgeOk : css.badgeBad)}
-            role="status"
-            title={verify.error ?? (verify.configured ? 'Cookie 已通过账本校验' : '尚未配置 Cookie')}
-          >
-            {!verify.configured ? '未配置' : verify.reason === 'blocked' ? '稍后重试' : verify.valid ? '✓ 有效' : '✗ 无效'}
-          </span>
-        )}
-      </div>
+      <div className={css.sourcePanel}>
+        <div className={css.settingsHeader}>
+          <span className={css.sourceTitle}>{mcpActive ? '当前数据源：官方 MCP' : activeSource === 'cookie' ? '当前数据源：Cookie' : '账本数据源'}</span>
+          {activeVerification !== null && (
+            <span
+              className={clsx(css.badge, verificationDeferred || !activeVerification.configured ? css.badgeMuted : activeVerification.valid ? css.badgeOk : css.badgeBad)}
+              role="status"
+              title={activeVerification.error}
+            >
+              {verificationDeferred ? '刷新中' : !activeVerification.configured ? '未配置' : activeVerification.valid ? '已连接' : mcpActive ? '需重新授权' : 'Cookie 无效'}
+            </span>
+          )}
+        </div>
 
-      {(acq === null || acq.state === 'idle' || acq.state === 'saved') ? (
-        <>
-          {acq?.state === 'saved' && <div className={css.acqStatus}>✓ 上次已自动获取并保存 Cookie</div>}
-          <div className={css.acqRow}>
-            <button type="button" className={css.autoBtn} onClick={() => { void startAcquire() }} disabled={acqBusy || saving || pendingSave}>
-              {acqBusy ? '启动浏览器…' : acq?.state === 'saved' ? '重新自动获取 Cookie' : '🖥 自动获取 Cookie（推荐）'}
+        <div className={css.acqRow}>
+          {mcpLogin.state === 'authorizing' && mcpLogin.url ? (
+            <a className={css.link} href={mcpLogin.url} target="_blank" rel="noreferrer">打开同花顺授权页</a>
+          ) : (
+            <button type="button" className={mcpActive ? css.ghostBtn : css.autoBtn} disabled={mcpBusy || acquiring || pendingSave || saving || acqBusy} onClick={() => { void changeMcpLogin('start') }}>
+              {mcpBusy ? '正在检查授权…' : mcpActive ? '检查官方 MCP 授权' : mcpSaved ? '切回官方 MCP（没有分时图）' : '连接同花顺官方 MCP（没有分时图）'}
             </button>
-            <span className={css.acqTip}>弹出浏览器窗口，扫码登录后自动保存</span>
-          </div>
-        </>
-      ) : acq.state === 'acquiring' ? (
-        <div className={css.acqPanel}>
-          <div className={css.acqStatus}>正在登录… 请在弹出的浏览器窗口完成登录（扫码 / 账号）</div>
-          {acq.error !== undefined && acq.error.length > 0 && <div className={css.error}>{acq.error}</div>}
-          {acq.hint !== undefined && acq.hint.length > 0 && <div className={css.acqTip}>{acq.hint}</div>}
-          <div className={css.acqActions}>
-            <button type="button" className={css.ghostBtn} onClick={() => { void continueAcquire() }}>我已登录，继续 →</button>
-            <button type="button" className={css.cancelBtn} onClick={() => { void cancelAcquire() }}>取消</button>
-          </div>
+          )}
+          {mcpLogin.state === 'authorizing' ? (
+            <button type="button" className={css.ghostBtn} disabled={mcpBusy} onClick={() => { void changeMcpLogin('cancel') }}>取消授权</button>
+          ) : mcpActive && (
+            <button type="button" className={css.ghostBtn} disabled={mcpBusy} onClick={() => { void changeMcpLogin('disconnect') }} title="切回 Cookie 后仍保留官方 MCP 授权">切回 Cookie</button>
+          )}
         </div>
-      ) : (
-        <div className={css.acqPanel}>
-          <div className={css.error}>{acq.error ?? '自动获取失败'}</div>
-          {acq.hint !== undefined && acq.hint.length > 0 && <div className={css.acqTip}>{acq.hint}</div>}
-          <button type="button" className={css.autoBtn} onClick={() => { void startAcquire() }} disabled={acqBusy || saving || pendingSave}>重试</button>
-        </div>
-      )}
-
-      {acq?.warning && <div className={css.error} role="status">{acq.warning}</div>}
-      {acq?.cleanup_pending && (
-        <button type="button" className={css.ghostBtn} onClick={() => { void cancelAcquire() }}>重试清理</button>
-      )}
-
-      <div className={css.manualHint}>
-        或手动：登录 <a className={css.link} href="https://tzzb.10jqka.com.cn" target="_blank" rel="noreferrer">投资账本</a> 后，点击浏览器右上角菜单 → 更多工具 → 开发者工具（F12 无反应时从菜单打开）。
-        保持工具打开，在「网络 / Network」中刷新页面，选择本站请求，在「请求标头 / Request Headers」中复制 Cookie 的值并粘贴到下方。
+        {!mcpActive && mcpSaved && <div className={css.acqTip}>已保存官方 MCP 授权，切回时会先尝试复用。</div>}
+        {mcpLogin.error && <div className={css.error} role="status">{mcpLogin.error}</div>}
+        {/* A blocked verdict is already being handled by the host's silent
+            refresh, so it shows as a neutral status instead of an error. */}
+        {activeVerification && !activeVerification.valid && activeVerification.error
+          && (verificationDeferred
+            ? <div className={css.acqTip} role="status">{activeVerification.error}</div>
+            : <div className={css.error}>{activeVerification.error}</div>)}
       </div>
-      <label className={css.settingsLabel} htmlFor={cookieId}>STOCK_PNL_COOKIE</label>
-      <textarea
-        id={cookieId}
-        className={css.settingsInput}
-        value={draft}
-        onChange={event => { setDraft(event.target.value) }}
-        placeholder="粘贴投资账本登录 Cookie"
-        rows={3}
-      />
+
+      {activeSource === 'cookie' && <>
+        {(acq === null || acq.state === 'idle' || acq.state === 'saved') ? (
+          <>
+            {acq?.state === 'saved' && <div className={css.acqStatus}>✓ 上次已自动获取并保存 Cookie</div>}
+            <div className={css.acqRow}>
+              <button type="button" className={css.autoBtn} onClick={() => { void startAcquire() }} disabled={acqBusy || saving || pendingSave}>
+                {acqBusy ? '启动浏览器…' : acq?.state === 'saved' ? '重新自动获取 Cookie' : '自动获取 Cookie'}
+              </button>
+              <span className={css.acqTip}>弹出浏览器窗口，扫码登录后自动保存</span>
+            </div>
+          </>
+        ) : acq.state === 'acquiring' ? (
+          <div className={css.acqPanel}>
+            <div className={css.acqStatus}>正在登录… 请在弹出的浏览器窗口完成登录（扫码 / 账号）</div>
+            {acq.error !== undefined && acq.error.length > 0 && <div className={css.error}>{acq.error}</div>}
+            {acq.hint !== undefined && acq.hint.length > 0 && <div className={css.acqTip}>{acq.hint}</div>}
+            <div className={css.acqActions}>
+              <button type="button" className={css.ghostBtn} onClick={() => { void continueAcquire() }}>我已登录，继续 →</button>
+              <button type="button" className={css.cancelBtn} onClick={() => { void cancelAcquire() }}>取消</button>
+            </div>
+          </div>
+        ) : (
+          <div className={css.acqPanel}>
+            <div className={css.error}>{acq.error ?? '自动获取失败'}</div>
+            {acq.hint !== undefined && acq.hint.length > 0 && <div className={css.acqTip}>{acq.hint}</div>}
+            <button type="button" className={css.autoBtn} onClick={() => { void startAcquire() }} disabled={acqBusy || saving || pendingSave}>重试</button>
+          </div>
+        )}
+
+        {acq?.warning && <div className={css.error} role="status">{acq.warning}</div>}
+        {acq?.cleanup_pending && (
+          <button type="button" className={css.ghostBtn} onClick={() => { void cancelAcquire() }}>重试清理</button>
+        )}
+
+        {/* Windowless token refresh: replaces only the ledger `v`, keeping the
+            stored userid and session ticket intact. */}
+        <div className={css.acqActions}>
+          <button
+            type="button"
+            className={css.ghostBtn}
+            disabled={refreshBusy || acquiring || pendingSave}
+            onClick={() => { void refreshToken() }}
+            title="无窗口重新生成风控令牌，保留当前登录状态"
+          >
+            {refreshBusy ? '刷新中…' : '刷新令牌'}
+          </button>
+        </div>
+
+      </>}
+      {activeSource && <details className={css.manualDetails} open={draft ? true : undefined}>
+        <summary>{mcpActive ? '备用 Cookie' : '手动粘贴 Cookie'}</summary>
+        {mcpActive && <p className={css.manualHint}>保存后继续使用官方 MCP 和当前账本。</p>}
+        <div className={css.manualHint}>
+          或手动：登录 <a className={css.link} href="https://tzzb.10jqka.com.cn" target="_blank" rel="noreferrer">投资账本</a> 后，点击浏览器右上角菜单 → 更多工具 → 开发者工具（F12 无反应时从菜单打开）。
+          保持工具打开，在「网络 / Network」中刷新页面，选择本站请求，在「请求标头 / Request Headers」中复制 Cookie 的值并粘贴到下方。
+        </div>
+        <label className={css.settingsLabel} htmlFor={cookieId}>STOCK_PNL_COOKIE</label>
+        <textarea
+          id={cookieId}
+          className={css.settingsInput}
+          value={draft}
+          onChange={event => { setDraft(event.target.value) }}
+          placeholder="粘贴投资账本登录 Cookie"
+          rows={3}
+        />
+        <button type="button" className={css.saveBtn} onClick={() => { void save() }} disabled={saving || acqBusy || pendingSave || acquiring || draft.trim().length === 0}>
+          保存 Cookie
+        </button>
+      </details>}
       <div className={css.portfolioHeader}>
-        <span className={css.settingsLabel}>选择组合</span>
+        <span className={css.settingsLabel}>选择账本</span>
         <button
           type="button"
           className={css.refreshBtn}
@@ -517,14 +719,16 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
             setPortfolios([])
             setPortfolioRefreshKey(k => k + 1)
           }}
-          disabled={portfolios.length === 0}
-          aria-label="刷新组合列表"
+          disabled={portfoliosLoading || mcpBusy}
+          aria-label="刷新账本列表"
         >
           ↻
         </button>
       </div>
       <select
         className={css.portfolioSelect}
+        aria-label="选择账本"
+        disabled={portfoliosLoading || !!portfoliosError || mcpBusy}
         value={portfolioFundKey}
         onChange={async event => {
           const key = event.target.value
@@ -540,24 +744,20 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
           }
         }}
       >
-        <option value="">{portfoliosLoading ? '加载中...' : portfolios.length === 0 ? '暂无组合' : '-- 选择组合 --'}</option>
+        <option value="">{portfoliosLoading ? '加载中…' : portfoliosError ? '账本加载失败' : portfolios.length === 0 ? '暂无账本' : '选择账本'}</option>
         {portfolios.map(p => (
           <option key={p.fund_key} value={p.fund_key}>
-            {p.manualname}（{p.brokername}）
+            {p.brokername ? `${p.manualname}（${p.brokername}）` : p.manualname}
           </option>
         ))}
       </select>
+      {portfoliosError && <div className={css.error} role="status">{portfoliosError}</div>}
       {!settingsOnly && <label className={css.toggleLabel}>
         <input type="checkbox" checked={showAmount} onChange={event => { const v = event.target.checked; setShowAmount(v); localStorage.setItem('stock-pnl-show-amount', String(v)) }} />
         显示金额（¥）
       </label>}
       <div className={css.settingsActions}>
-        <button type="button" className={css.saveBtn} onClick={() => { void save() }} disabled={saving || acqBusy || pendingSave || acquiring || draft.trim().length === 0}>
-          保存
-        </button>
-        <button type="button" className={css.cancelBtn} onClick={() => { setDraft(''); setEditing(settingsOnly) }} disabled={saving}>
-          取消
-        </button>
+        {!settingsOnly && <button type="button" className={css.cancelBtn} onClick={() => { setDraft(''); setEditing(false) }} disabled={saving}>关闭设置</button>}
         {!settingsOnly && <button
           type="button"
           className={css.ghostBtn}
@@ -573,9 +773,6 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
       {saving && <div className={css.settingsStatus}>保存中...</div>}
       {saveError !== null && <div className={css.error}>{saveError}</div>}
       {saved && <div className={css.settingsStatus}>已保存</div>}
-      {verify !== null && !verify.valid && verify.error !== undefined && (
-        <div className={css.error}>{verify.error}</div>
-      )}
     </div>
   )
   if (settingsOnly) return <section className={css.connection} aria-label="同花顺登录与账本">{settingsPanel}</section>
@@ -606,6 +803,10 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
 
   return (
     <div className={css.card} ref={node => { cardRef.current = node }} style={cardStyle}>
+      {/* The card is anchored to the bottom of the viewport, so the settings
+          panel opens above the readout: it renders before the header and the
+          `order` rule keeps that position while the DOM stays readable. */}
+      {editing && settingsPanel}
       <div className={css.header}>
         <button
           type="button"
@@ -628,24 +829,32 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
           type="button"
           className={css.settingsBtn}
           onClick={() => { setEditing(value => !value); setSaved(false); setSaveError(null) }}
-          aria-label="设置 Cookie"
+          aria-label="盈亏卡片设置"
+          aria-expanded={editing}
         >
           ⚙
         </button>
       </div>
-
-      {editing && settingsPanel}
 
       {offline ? <div className={css.error}>连接中...</div> : unavailable ? null : <MiniChart data={snapshot?.chart_data ?? []} last={pnl} />}
       <div className={css.row}>
         <span className={css.label}>上证指数</span>
         <span className={clsx(css.value, css.small, colorClass(sh) === 'up' && css.up, colorClass(sh) === 'down' && css.down)}>{indexUnavailable ? '--' : signed(sh)}</span>
       </div>
-      {snapshot !== null && snapshot.token_expired && <div className={css.alert}>Token 已过期，请更新 Cookie</div>}
+      {snapshot !== null && snapshot.token_expired && <div className={css.alert}>{snapshot.source === 'mcp' ? '请在设置中检查同花顺 MCP 授权' : 'Token 已过期，请更新 Cookie'}</div>}
+      {/* A refresh in progress is a neutral status, not a failure the user
+          must act on: the host re-mints the token and the next poll recovers. */}
       {snapshot !== null && snapshot.error !== '' && (
-        <div className={css.error}>{snapshot.error}</div>
+        refreshing
+          ? <div className={css.acqTip} role="status">{snapshot.error}</div>
+          : <div className={css.error}>{snapshot.error}</div>
       )}
-      <div className={css.footer}>{snapshot === null ? '等待数据...' : `更新于 ${formatTime(snapshot.updated_at)}`}</div>
+      {snapshot?.source === 'mcp' && (
+        <div className={css.footer} title={snapshot.updated_at ? `查询于 ${formatTime(snapshot.updated_at)}` : undefined}>
+          {snapshot.quote_date && `${snapshot.quote_date} 日度数据 · `}官方 MCP 暂无分时图
+        </div>
+      )}
+      {snapshot?.source !== 'mcp' && <div className={css.footer}>{snapshot === null ? '等待数据...' : `更新于 ${formatTime(snapshot.updated_at)}`}</div>}
     </div>
   )
 }

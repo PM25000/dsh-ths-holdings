@@ -147,7 +147,7 @@ globalThis.fetch = (input, init) => {
       return result.result.value;
     };
     const settingsBefore = (await settingsRpc('describe')).namespaces.find(item => item.ns === 'ths-holdings');
-    assert.deepEqual(settingsBefore.value, { pollMs: 20000, showCard: true });
+    assert.deepEqual(settingsBefore.value, { pollMs: 60000, showCard: true });
     assert.equal(settingsBefore.autoGenerate, false);
     const settingsAfter = await settingsRpc('update', {
       ns: 'ths-holdings', patch: { pollMs: 5000, showCard: false }, expectedRevision: settingsBefore.revision,
@@ -214,11 +214,11 @@ globalThis.fetch = (input, init) => {
     rejectAll = true;
     const refused = await json('/api/stock-pnl');
     assert.equal(refused.token_expired, false);
-    assert(refused.error.includes('稍后'));
+    assert(refused.error.includes('刷新'));
     assert(!/403|Nginx|private-upstream-body/.test(refused.error));
     const verifyBlocked = await json('/api/stock-pnl/verify');
     assert.equal(verifyBlocked.reason, 'blocked');
-    assert(!verifyBlocked.hint.includes('重新登录'));
+    assert.equal(verifyBlocked.hint, undefined);
     rejectAll = false;
     assert.equal((await json('/api/stock-pnl')).error, '');
     assert.equal((await request('/api/stock-pnl/cookie', { value: ';;;' })).status, 400);

@@ -1,6 +1,6 @@
 /** Browser-level cookie access, without attaching a debugger to login pages. */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { access, mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -17,6 +17,8 @@ export interface LoginCookie {
 export interface LoginBrowser {
   readonly cleanupPending?: boolean
   cookies(): Promise<readonly LoginCookie[]>
+  /** Evaluate an expression in the page and return its JSON result. */
+  evaluate<T = unknown>(expression: string): Promise<T>
   isClosed(): Promise<boolean>
   close(): Promise<void>
 }
@@ -64,7 +66,8 @@ export class BrowserPipe {
     input.on('error', () => this.dispose())
   }
 
-  send<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  /** Send one CDP command, optionally on a flat session. */
+  send<T>(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<T> {
     if (this.failure) return Promise.reject(this.failure)
     return new Promise<T>((resolve, reject) => {
       const id = ++this.sequence
@@ -73,7 +76,8 @@ export class BrowserPipe {
         reject(new Error('浏览器通信超时'))
       }, 10_000)
       this.pending.set(id, { resolve: value => resolve(value as T), reject, timer })
-      this.input.write(JSON.stringify({ id, method, params }) + '\0', error => {
+      const message = sessionId === undefined ? { id, method, params } : { id, method, params, sessionId }
+      this.input.write(JSON.stringify(message) + '\0', error => {
         if (error) this.dispose(new Error('浏览器通信已断开'))
       })
     })
@@ -107,11 +111,15 @@ function browserCandidates(): string[] {
 
 /** Launch an isolated, visible browser. Its profile is deleted after this run. */
 export async function launchLoginBrowser(url: string): Promise<LoginBrowser> {
+  return launchVisible(url)
+}
+
+async function launchVisible(url: string): Promise<LoginBrowser> {
   let installed = false
   for (const executable of browserCandidates()) {
     try { await access(executable) } catch { continue }
     installed = true
-    try { return await launchExecutable(executable, url) } catch (error) {
+    try { return await launchExecutable(executable, url, { visible: true }) } catch (error) {
       if (error instanceof LoginBrowserLaunchError) throw error
       // Try the next browser only after the failed launch has been cleaned up.
     }
@@ -120,8 +128,47 @@ export async function launchLoginBrowser(url: string): Promise<LoginBrowser> {
   throw new Error('未检测到已安装的浏览器，请安装 Microsoft Edge 或 Google Chrome')
 }
 
-async function launchExecutable(executable: string, url: string): Promise<LoginBrowser> {
-  const profile = await mkdtemp(join(tmpdir(), 'dsh-ths-login-'))
+/**
+ * Launch a **windowless** browser on the persistent profile, so a previously
+ * completed login can be reused without another QR scan.
+ *
+ * The profile is deliberately kept on disk: the vendor page regenerates its
+ * `v` cookie on every load, so reusing the profile yields a fresh, valid token
+ * from an already-authenticated session. A window is not shown because the
+ * caller only needs the cookies, not user interaction.
+ */
+export async function launchSilentBrowser(url: string, profileDir: string): Promise<LoginBrowser> {
+  let installed = false
+  let lastError: unknown
+  for (const executable of browserCandidates()) {
+    try { await access(executable) } catch { continue }
+    installed = true
+    try { return await launchExecutable(executable, url, { visible: false, profileDir }) } catch (error) {
+      if (error instanceof LoginBrowserLaunchError) throw error
+      lastError = error
+    }
+  }
+  if (installed) {
+    const detail = lastError instanceof Error ? `：${lastError.message}` : ''
+    throw new Error(`无法启动浏览器，请检查浏览器是否被系统策略阻止${detail}`)
+  }
+  throw new Error('未检测到已安装的浏览器，请安装 Microsoft Edge 或 Google Chrome')
+}
+
+interface LaunchOptions {
+  /** When false, no window is shown and the profile is retained. */
+  visible: boolean
+  /** Persistent profile directory; only used when `visible` is false. */
+  profileDir?: string
+}
+
+async function launchExecutable(executable: string, url: string, options: LaunchOptions): Promise<LoginBrowser> {
+  // A visible login run owns a throwaway profile that is deleted afterwards; a
+  // silent run reuses a persistent profile so the stored session survives.
+  const profile = options.visible
+    ? await mkdtemp(join(tmpdir(), 'dsh-ths-login-'))
+    : options.profileDir!
+  if (!options.visible) await mkdir(profile, { recursive: true })
   let child: ChildProcess | undefined
   let pipe: BrowserPipe | undefined
   let exited = false
@@ -138,16 +185,52 @@ async function launchExecutable(executable: string, url: string): Promise<LoginB
     },
     kill: () => { child?.kill() },
     dispose: () => pipe?.dispose(),
-    // Only remove the fresh directory created above, after its browser exits.
-    removeProfile: () => rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }),
+    // A throwaway profile is removed; the persistent one is deliberately kept
+    // so the next silent run can reuse the stored session.
+    removeProfile: options.visible
+      ? () => rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+      : async () => {},
   })
   const getPipe = (): BrowserPipe => {
     if (!pipe) throw new Error('登录浏览器通信尚未建立')
     return pipe
   }
+  /** Flat session attached to the page target; re-attached when the page is replaced. */
+  let session: string | undefined
   const browser: LoginBrowser = {
     get cleanupPending() { return cleanup.pending },
     cookies: async () => (await getPipe().send<{ cookies: LoginCookie[] }>('Storage.getCookies')).cookies,
+    /**
+     * Run an expression in the page's main world and return its value.
+     *
+     * `awaitPromise` and `returnByValue` are both required: the vendor page's
+     * own network stack is reached through a page-scoped `fetch`, which is a
+     * promise whose result must be serialised back over the pipe.
+     */
+    evaluate: async <T,>(expression: string): Promise<T> => {
+      const attach = async (): Promise<string> => {
+        const { targetInfos } = await getPipe().send<{ targetInfos: { type: string; targetId: string }[] }>('Target.getTargets')
+        const page = targetInfos.find(target => target.type === 'page')
+        if (!page) throw new Error('登录浏览器中没有可用页面')
+        const { sessionId } = await getPipe().send<{ sessionId: string }>('Target.attachToTarget', { targetId: page.targetId, flatten: true })
+        return sessionId
+      }
+      const run = async (sessionId: string) => getPipe().send<{
+        result: { value?: T }
+        exceptionDetails?: { text?: string }
+      }>('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
+      session ??= await attach()
+      let outcome
+      try {
+        outcome = await run(session)
+      } catch {
+        // A replaced page invalidates the session; re-attach once and retry.
+        session = await attach()
+        outcome = await run(session)
+      }
+      if (outcome.exceptionDetails) throw new Error(outcome.exceptionDetails.text ?? '页面执行失败')
+      return outcome.result.value as T
+    },
     isClosed: async () => {
       if (exited) return true
       const { targetInfos } = await getPipe().send<{ targetInfos: { type: string }[] }>('Target.getTargets')
@@ -156,11 +239,19 @@ async function launchExecutable(executable: string, url: string): Promise<LoginB
     close: () => cleanup.close(),
   }
   try {
-    child = spawn(executable, [
+    // A silent run is fully off-screen: `--headless=new` renders the page (so
+    // the vendor script can build its canvas fingerprint and write `v`) without
+    // ever creating a visible window. The window-position flags are kept for
+    // the visible login run only, where they must not interfere.
+    const flags = [
       `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--no-first-run',
       '--no-default-browser-check', '--no-startup-window', '--disable-background-mode',
       '--disable-blink-features=AutomationControlled',
-    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: false })
+    ]
+    if (!options.visible) {
+      flags.push('--headless=new', '--disable-gpu', '--hide-scrollbars', '--mute-audio')
+    }
+    child = spawn(executable, flags, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: !options.visible })
     child.once('exit', done)
     child.on('error', () => {
       // A failed kill also emits error; it does not mean an existing process exited.
