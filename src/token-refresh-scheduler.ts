@@ -91,7 +91,16 @@ export class TokenRefreshScheduler {
    */
   async trigger(signal?: AbortSignal): Promise<RefreshOutcome> {
     if (this.running) return { kind: 'joined' }
-    if (!this.ready()) return { kind: 'throttled' }
+    if (!this.ready()) {
+      // A refresh that policy declines to run must still release anyone parked
+      // on it. The transport sets its spent flag when it sees a refusal and
+      // waits for a refresh to clear it, so returning without resolving left
+      // that flag set forever: every later request was refused, re-armed the
+      // flag, and asked for a refresh the interval kept declining — the card
+      // sat on "正在自动更新登录令牌…" indefinitely.
+      resolveTokenRefresh(false)
+      return { kind: 'throttled' }
+    }
     this.running = this.attempt(signal).finally(() => { this.running = undefined })
     return this.running
   }

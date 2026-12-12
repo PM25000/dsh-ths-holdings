@@ -38,6 +38,10 @@ function host(t: TestContext, credentials: (ref: string) => Promise<string | und
       writeHead: (code: number) => { status = code },
       end: (value?: string) => { body = value ?? '' }, destroy: () => {},
     }
+    // Each call is one snapshot. The per-token request count is module-wide and
+    // would otherwise accumulate across the several calls a case makes, making
+    // the host retire a token that this case never meant to spend.
+    resetLedgerThrottle()
     await routes.get('/api/stock-pnl')!.handler({} as never, res as never)
     return { status, body }
   }

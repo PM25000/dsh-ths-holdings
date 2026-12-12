@@ -4,6 +4,9 @@ import {
   isWellFormedToken, mergeRefreshedToken, readCookieField, readToken,
 } from '../src/silent-refresh.ts'
 import { TokenRefreshScheduler } from '../src/token-refresh-scheduler.ts'
+import {
+  beginTokenRefresh, fetchLedger, isTokenSuspectedStale, isTokenRefreshPending, resetLedgerThrottle,
+} from '../src/transport.ts'
 
 // Synthetic values only: no account identifiers or real session material.
 const TOKEN_OLD = 'A'.repeat(72)
@@ -139,6 +142,40 @@ describe('TokenRefreshScheduler', () => {
     h.tick(5 * 60_000)
     assert.equal((await h.scheduler.trigger()).kind, 'refreshed')
   })
+  it('a throttled refresh still releases anyone parked on it', async () => {
+    // The transport marks its token spent on a refusal and waits for a refresh
+    // to clear that mark. A refresh the interval declines to run therefore has
+    // to release the wait anyway, or the mark stays set forever: every request
+    // is refused, re-arms it, and asks for a refresh the interval keeps
+    // declining — which is the card sitting on "正在自动更新登录令牌…" for good.
+    resetLedgerThrottle()
+    const h = harness()
+    // Get the scheduler into its throttled state first: an attempt just ran, so
+    // the interval blocks the next one. The earlier attempt resolved whatever
+    // was pending, so the parking below is what the throttled call must undo.
+    await h.scheduler.trigger()
+    assert.equal((await h.scheduler.trigger()).kind, 'throttled')
+
+    let calls = 0
+    await fetchLedger(async () => { calls++; return new Response('', { status: 403 }) }, 'https://ledger.test/read', {}, { skipThrottle: true })
+    assert.equal(isTokenSuspectedStale(), true, 'a refusal spends the token')
+
+    // Park a request behind a refresh that the scheduler will decline to run.
+    beginTokenRefresh()
+    const parked = fetchLedger(async () => { calls++; return new Response('', { status: 200 }) }, 'https://ledger.test/read', {}, { skipThrottle: true })
+    let settled = false
+    void parked.then(() => { settled = true })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(settled, false, 'the parked request waits for the refresh')
+    assert.equal(isTokenRefreshPending(), true)
+
+    // The declined refresh must release it rather than leave it stranded.
+    assert.equal((await h.scheduler.trigger()).kind, 'throttled')
+    assert.equal(isTokenRefreshPending(), false, 'a declined refresh releases the wait')
+    await parked
+    assert.equal(settled, true)
+  })
+
   it('backs off further after consecutive failures', async () => {
     const h = harness({ refresh: async () => ({ ok: false, detail: 'no token' }) })
     await h.scheduler.trigger()

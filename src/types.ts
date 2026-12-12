@@ -21,6 +21,15 @@ export interface Stats {
   readonly sh_pct: number
   /** Intraday P&L percent series for the mini chart. */
   readonly chart_data: readonly ChartPoint[]
+  /**
+   * P&L acquisition failed; display an unavailable value rather than zero.
+   *
+   * Mirrors {@link index_unavailable} so both quotes report availability the
+   * same way. Without it a failure is only distinguishable from a genuine flat
+   * day by inspecting `error`, which made the zero ambiguous and let a failed
+   * reading be stored as if it were real.
+   */
+  readonly pnl_unavailable?: boolean
   /** Index acquisition failed; display an unavailable value rather than zero. */
   readonly index_unavailable?: boolean
   /** ISO-8601 time of the last fetch. */

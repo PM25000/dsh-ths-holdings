@@ -28,10 +28,19 @@ async function card(t: TestContext, options: {
   settingsOnly?: boolean; settingsRevision?: number
   /** Start with the quote unavailable, so the first poll has no index to carry. */
   indexUnavailable?: boolean
+  /** Start with the P&L unavailable, so the response carries a placeholder zero. */
+  pnlUnavailable?: boolean
   /** Pre-seed the persisted snapshot so the card starts warm, as after a reload. */
   cachedSnapshot?: unknown
+  /**
+   * A `localStorage` backing map to reuse across mounts.
+   *
+   * Passing the same map to two `card()` calls models a reload in the same
+   * browser, where the persisted position and cache survive.
+   */
+  storage?: Map<string, string>
 } = {}) {
-  const stored = new Map<string, string>()
+  const stored = options.storage ?? new Map<string, string>()
   if (options.savedFundKey !== null) stored.set('stock-pnl-fund-key', options.savedFundKey ?? 'old-fund')
   if (options.showAmount) stored.set('stock-pnl-show-amount', 'true')
   if (options.cachedSnapshot !== undefined) stored.set('stock-pnl-last-snapshot', JSON.stringify(options.cachedSnapshot))
@@ -50,8 +59,9 @@ async function card(t: TestContext, options: {
     fund: 'old-fund',
     snapshotError: options.error ?? '', snapshotOffline: options.offline ?? false,
     snapshotTime: '2026-09-23T00:00:00Z', indexUnavailable: options.indexUnavailable ?? false,
+    pnlUnavailable: options.pnlUnavailable ?? false,
     portfoliosUnavailable: false,
-    snapshotPct: options.pct ?? 0, snapshotYk: options.yk ?? 0,
+    snapshotPct: options.pct ?? 0, snapshotYk: options.yk ?? 0, shPct: 0,
     valid: undefined as boolean | undefined,
     startReply: undefined as Promise<AcquireStatusView> | undefined,
     mcp: 'authorizing',
@@ -69,6 +79,8 @@ async function card(t: TestContext, options: {
       case '/api/stock-pnl/acquire/cancel': host.status = { state: 'idle' }; value = host.status; break
       case '/api/stock-pnl/mcp/start': value = host.mcp === 'connected' ? { state: 'connected' } : { state: 'authorizing', url: 'https://tzzb.10jqka.com.cn/oauth2/authorize' }; break
       case '/api/stock-pnl/mcp/status': value = { state: host.mcp }; break
+      case '/api/stock-pnl/mcp/disconnect': host.mcp = 'idle'; value = { state: 'idle' }; break
+      case '/api/stock-pnl/mcp/cancel': value = { state: 'idle' }; break
       case '/api/stock-pnl/verify': value = verifications.shift() ?? { configured: true, valid: host.valid ?? host.status.state === 'saved' }; break
       case '/api/stock-pnl/selection': value = selections.shift() ?? {fund_key:host.fund}; break
       case '/api/stock-pnl/portfolios':
@@ -76,7 +88,16 @@ async function card(t: TestContext, options: {
         value = (options.portfolios ?? [host.fund]).map(fund_key => ({ fund_key, manualname: fund_key, brokername: 'test' })); break
       case '/api/stock-pnl':
         if (host.snapshotOffline) throw new Error('offline')
-        value = snapshots.shift() ?? { pnl_pct: host.snapshotPct, pnl_yk: host.snapshotYk, sh_pct: 0, chart_data: [], updated_at: host.snapshotTime, error: host.snapshotError, index_unavailable: host.indexUnavailable, token_expired: false, poll_ms: 20_000 }
+        // The host reports a failure as zeroed values *and* the matching
+        // availability flag, never one without the other. Deriving the flags
+        // from the error keeps this stub faithful to that contract; otherwise a
+        // case would assert behaviour the real server never produces.
+        value = snapshots.shift() ?? {
+          pnl_pct: host.snapshotPct, pnl_yk: host.snapshotYk, sh_pct: host.shPct, chart_data: [],
+          updated_at: host.snapshotTime, error: host.snapshotError, token_expired: false, poll_ms: 20_000,
+          pnl_unavailable: host.pnlUnavailable || host.snapshotError !== '',
+          index_unavailable: host.indexUnavailable || host.snapshotError !== '',
+        }
         break
       default: assert.fail(`unexpected request: ${url}`)
     }
@@ -115,6 +136,8 @@ async function card(t: TestContext, options: {
     host, stored, calls, fundWrites, statuses, verifications, snapshots, selections,
     revision: (value: number) => act(async () => { renderer.update(React.createElement(module.exports.StockPnlCard, {...props,settingsRevision:value})) }),
     selection: () => renderer.root.findByType('select').props.value,
+    /** Whether the portfolio picker is disabled (greyed out). */
+    selectDisabled: () => renderer.root.findByType('select').props.disabled === true,
     updateButton: () => renderer.root.findByProps({ 'aria-label': '立即更新数据' }),
     refreshPortfolios: () => act(async () => {
       const button = renderer.root.findByProps({ 'aria-label': '刷新账本列表' })
@@ -133,6 +156,17 @@ async function card(t: TestContext, options: {
         .filter(node => node.props.className?.split(' ').includes('small'))
       return spans.map(node => node.children.map(child => typeof child === 'string' ? child : '').join('')).join('|')
     },
+    /**
+     * How many status-line elements exist.
+     *
+     * The line is always rendered so its height is reserved; a count that
+     * changes with the poll result means the card's height changes too, which
+     * is what made the on-screen clamp step a dragged card up and down.
+     */
+    statusLineCount: () => renderer.root.findAllByType('div')
+      .filter(node => typeof node.props.className === 'string'
+        && (node.props.className.includes('statusLine') || node.props.className.includes('error')))
+      .length,
     collapse: () => act(async () => { renderer.root.findByProps({ 'aria-label': '收起今日盈亏' }).props.onClick() }),
     expand: () => act(async () => { renderer.root.findByProps({ 'aria-label': '展开今日盈亏' }).props.onClick() }),
     setCardHeight: (height: number) => { cardBox.offsetHeight = height },
@@ -203,6 +237,23 @@ describe('P&L presentation in expanded and collapsed cards', () => {
     assert.doesNotMatch(h.text(), /polyline|显示上次数据/)
   })
 
+  it('remembers the dragged position across a reload', async t => {
+    // The position used to live only in memory, so every restart fell back to
+    // the CSS bottom anchor — slightly higher than a card dragged fully down,
+    // which is why the card appeared to creep upward each time.
+    const h = await card(t)
+    await h.collapse()
+    // 420 sits inside the 600px viewport (card height 40), so the clamp leaves
+    // it untouched and the test observes the position the user chose.
+    await h.dragTo(420)
+    assert.equal(h.pinnedTop(), '420px')
+    assert.equal(h.stored.get('stock-pnl-top'), '420', 'the chosen top is persisted')
+
+    // A fresh mount sharing the same storage reads the position back.
+    const reloaded = await card(t, { storage: h.stored })
+    assert.equal(reloaded.pinnedTop(), '420px', 'a reload restores the position')
+  })
+
   it('keeps a card dragged to the bottom in view when expanded', async t => {
     const h = await card(t)
     await h.collapse()
@@ -257,13 +308,62 @@ describe('login completion in the settings card', () => {
     const h = await card(t, { portfolios: ['fund_key:mcp-test', 'fund_key:other'] })
     h.verifications.push(Promise.resolve({ configured: true, valid: false, source: 'cookie', reason: 'blocked', mcp_saved: true }))
     await h.toggle()
-    assert.match(h.text(), /已保存官方 MCP 授权/)
+    // Saved authorization is recognised by offering the switch-back button
+    // rather than by a sentence explaining it.
+    assert.match(h.text(), /切回官方 MCP/)
     h.host.mcp = 'connected'
     h.verifications.push(Promise.resolve({ configured: true, valid: true, source: 'mcp' }))
     await h.click('切回官方 MCP（没有分时图）')
     assert.match(h.text(), /检查官方 MCP 授权/)
     assert.doesNotMatch(h.text(), /打开同花顺授权页/)
     assert.ok(h.calls.filter(url => url.endsWith('/portfolios')).length >= 2)
+  })
+
+  it('keeps the P&L and quote while switching back from MCP', async t => {
+    // Switching source keeps the same portfolio, so the P&L and the quote still
+    // describe the same money. Wiping them made the card blank for the length
+    // of the new source's first request; only the intraday chart is
+    // source-specific, so only that reports a pending read.
+    const h = await card(t, { pct: 2.5, yk: 100, showAmount: true, portfolios: ['a'] })
+    h.verifications.push(Promise.resolve({ configured: true, valid: true, source: 'mcp', mcp_saved: true }))
+    await h.toggle()
+    assert.match(h.text(), /当前数据源：官方 MCP/)
+
+    // Hold the next poll open so the switch is observed before new data lands.
+    const pending = deferred<unknown>()
+    h.snapshots.push(pending.promise)
+    await h.click('切回 Cookie')
+
+    assert.deepEqual(h.pnlParts(), ['¥+100.00', '(+2.50%)'], 'the values survive the switch')
+    assert(h.text().includes('分时获取中'), 'the chart alone reports a pending read')
+    assert(!h.text().includes('等待数据'))
+
+    pending.resolve({
+      pnl_pct: 3.5, pnl_yk: 140, sh_pct: 0.5, chart_data: [{ t: 1, v: 1 }],
+      updated_at: '2026-09-23T03:00:00Z', error: '', token_expired: false, poll_ms: 20_000,
+    })
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve() })
+    assert.deepEqual(h.pnlParts(), ['¥+140.00', '(+3.50%)'], 'fresh values replace them')
+    assert(!h.text().includes('分时获取中'), 'the placeholder clears once the source answers')
+  })
+
+  it('keeps polling after a source switch', async t => {
+    // The timer chain is the only thing that restarts the poll, so a switch
+    // that ended without re-arming it stopped the card for good — the values
+    // stayed stale until a manual click. Counting the requests proves the
+    // schedule survives the effect restart.
+    const h = await card(t, { pct: 2.5, portfolios: ['a'] })
+    h.verifications.push(Promise.resolve({ configured: true, valid: true, source: 'mcp', mcp_saved: true }))
+    await h.toggle()
+    await h.click('切回 Cookie')
+
+    // Drive the recorded timer the way a real interval would.
+    await h.tick()
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve() })
+    assert(
+      h.calls.filter(url => url === '/api/stock-pnl').length >= 2,
+      'the background poll keeps running after the switch',
+    )
   })
 
   it('shows a failed MCP check as temporary and keeps the selected source visible', async t => {
@@ -275,19 +375,17 @@ describe('login completion in the settings card', () => {
     assert.doesNotMatch(h.text(), /需重新授权|Cookie 无效/)
   })
 
-  it('can save a backup Cookie while leaving MCP and its portfolio selected', async t => {
+  it('does not offer the Cookie field while the official MCP source is active', async t => {
+    // The manual Cookie field configures the Cookie source. Under MCP the
+    // ledger is reached through the authorization, so offering a paste box
+    // there was noise that read as a required step.
     const h = await card(t, { savedFundKey: 'fund_key:mcp-test', portfolios: ['fund_key:mcp-test', 'fund_key:other'] })
     h.verifications.push(Promise.resolve({ configured: true, valid: true, source: 'mcp', mcp_saved: true }))
     await h.toggle()
-    let saved = false
-    h.host.save = async () => { saved = true }
-    await h.draft('userid=test')
-    await h.click('保存 Cookie')
-    assert.equal(saved, true)
-    assert.equal(h.selection(), 'fund_key:mcp-test')
-    assert.deepEqual(h.fundWrites, [])
+
     assert.match(h.text(), /当前数据源：官方 MCP/)
-    assert.match(h.text(), /备用 Cookie/)
+    assert.doesNotMatch(h.text(), /备用 Cookie|手动粘贴 Cookie|STOCK_PNL_COOKIE/)
+    assert.doesNotMatch(h.text(), /保存 Cookie/)
   })
 
   it('refreshes the selected portfolio when reopening observes saved before the poll', async t => {
@@ -441,6 +539,112 @@ describe('login completion in the settings card', () => {
 
 
 describe('portfolio selection in settings', () => {
+  it('keeps an already-loaded list usable when a later refresh fails', async t => {
+    // Same rule as the snapshot: a failed fetch must not present values that
+    // are already known as broken. The list stays selectable and the failure is
+    // reported as a stale notice, not as "账本加载失败".
+    const h = await card(t, { portfolios: ['a', 'b'] })
+    await h.toggle()
+    assert.match(h.text(), /a（test）/)
+
+    h.host.portfoliosUnavailable = true
+    await h.refreshPortfolios()
+
+    assert.doesNotMatch(h.text(), /账本加载失败/, 'a loaded list must not read as failed')
+    assert.match(h.text(), /a（test）/, 'the previous list stays selectable')
+    assert.match(h.text(), /显示上次结果/, 'the failure is reported as stale data')
+  })
+
+  it('keeps the values on screen when a refresh starts mid-session', async t => {
+    // The host re-mints the token about every two snapshots. While that runs,
+    // its responses carry a status and unavailable flags — but the card is
+    // still holding real values, and a request being in flight says nothing
+    // about them. Deriving display availability from the request status blanked
+    // the card for a second at every refresh.
+    const h = await card(t, { pct: 2.5, yk: 100, showAmount: true })
+    const shown = h.pnlParts()
+    assert.deepEqual(shown, ['¥+100.00', '(+2.50%)'])
+
+    h.host.snapshotError = '正在自动更新登录令牌…'
+    h.host.snapshotPct = 0; h.host.snapshotYk = 0
+    h.host.pnlUnavailable = true
+    await h.poll()
+
+    assert.deepEqual(h.pnlParts(), shown, 'a refresh in flight must not blank the values')
+    assert.equal(h.footer().startsWith('更新于'), true, 'the footer keeps the last real time')
+    assert(h.text().includes('正在自动更新登录令牌'), 'the status is still reported')
+  })
+
+  it('does not blank on the first poll of a refresh when nothing is cached', async t => {
+    // The sharper case, and the one the display/fetch coupling actually broke:
+    // a card that has never completed a poll holds no fallback, so the status
+    // of the in-flight refresh used to decide that its (still empty) values
+    // were unavailable. Availability must come from the quote flags alone, so
+    // the card reads as "not yet fetched" rather than as a failed refresh.
+    const h = await card(t, { pct: 0, yk: 0, savedFundKey: null, error: '正在自动更新登录令牌…' })
+    assert.deepEqual(h.pnlParts(), ['--'])
+    assert(!h.text().includes('NaN'))
+    // The status is still surfaced so the wait is explained.
+    assert(h.text().includes('正在自动更新登录令牌'))
+  })
+
+  it('keeps the values when a token refresh bumps the component revision', async t => {
+    // A refresh stores the new credential through the same path that announces
+    // any other change, so the component revision moves — but the portfolio did
+    // not. Reacting to the revision as if the account had changed wiped the
+    // values, the fallback and the cache, which is the blank the footer showed
+    // as "等待数据..." while a refresh ran.
+    const h = await card(t, { pct: 2.5, yk: 100, showAmount: true, settingsRevision: 0 })
+    const shown = h.pnlParts()
+    assert.deepEqual(shown, ['¥+100.00', '(+2.50%)'])
+
+    // Same portfolio, new revision: the host just re-minted the token.
+    await h.revision(1)
+    // The selection fetch resolves across two microtasks (fetch, then json),
+    // so flush repeatedly before asserting.
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve() })
+
+    assert.deepEqual(h.pnlParts(), shown, 'a revision bump must not blank the card')
+    assert(h.footer().startsWith('更新于'), 'the footer keeps the last real time')
+    assert(!h.text().includes('等待数据'))
+  })
+
+  it('reserves the status line so the card does not change height', async t => {
+    // The status line appears on every poll that reports a token refresh, and
+    // it used to be added and removed from the tree. Because the card is
+    // clamped to stay on screen, that height change pushed a dragged card up
+    // and then let it drop back — the "上移一小段" the user saw.
+    const h = await card(t, { pct: 2.5 })
+    const idle = h.statusLineCount()
+    assert.ok(idle > 0, 'the status line is present even with no message')
+
+    h.host.snapshotError = '正在自动更新登录令牌…'
+    await h.poll()
+    assert.equal(h.statusLineCount(), idle, 'showing a message must not add a line')
+
+    h.host.snapshotError = ''
+    await h.poll()
+    assert.equal(h.statusLineCount(), idle, 'clearing the message must not remove a line')
+  })
+
+  it('keeps the picker usable and announces a refresh instead of greying it', async t => {
+    // A refresh in progress does not make an already-loaded list unusable, and a
+    // greyed-out control reads as "broken". The state is announced beside the
+    // label, and the user keeps the entries that are already there.
+    const h = await card(t, { portfolios: ['a', 'b'] })
+    await h.toggle()
+    assert.equal(h.selectDisabled(), false)
+    assert(!h.text().includes('刷新中'), 'no status while idle')
+
+    // A failing re-read is the state that used to grey the picker.
+    h.host.portfoliosUnavailable = true
+    await h.refreshPortfolios()
+
+    assert.equal(h.selectDisabled(), false, 'a failed refresh must not grey the picker')
+    assert.match(h.text(), /a（test）/, 'the loaded entries stay selectable')
+    assert.doesNotMatch(h.text(), /账本加载失败/, 'a populated list is not reported as failed')
+  })
+
   it('allows retrying a failed portfolio request even when the list is empty', async t => {
     const h = await card(t, { portfolios: ['a', 'b'] })
     h.host.portfoliosUnavailable = true
@@ -490,6 +694,36 @@ describe('previous successful card values during temporary failure', () => {
     assert.notEqual(h.footer(), updated); assert(!h.text().includes('数据暂时无法获取'))
   })
 
+  it('keeps showing values when the portfolio cache is empty and a poll fails', async t => {
+    // The running poll's `lastGood` starts from the persisted cache. When that
+    // is empty it stays null even though the card is already displaying good
+    // numbers, and a failed tick used to fall through to the zeroed payload —
+    // blanking a card that had nothing wrong with it. Display must not depend
+    // on which request produced the values.
+    const h = await card(t, { savedFundKey: null, pct: 2.5, yk: 100 })
+    const shown = h.pnlParts()
+    assert.notDeepEqual(shown, ['--'])
+
+    h.host.snapshotError = '正在自动更新登录令牌…'
+    await h.poll()
+
+    assert.deepEqual(h.pnlParts(), shown, 'a failed poll must not blank the card')
+    assert(!h.text().includes('"¥0.00"'))
+  })
+
+  it('treats the P&L and the quote by the same rule', async t => {
+    // Both quotes report availability through their own flag, so a placeholder
+    // zero is never mistaken for a real flat day even though the response
+    // carries no error.
+    const pnlOut = await card(t, { pnlUnavailable: true, pct: 0, yk: 0 })
+    assert.deepEqual(pnlOut.pnlParts(), ['--'], 'an unavailable P&L shows a placeholder')
+
+    const quoteOut = await card(t, { indexUnavailable: true, pct: 2.5 })
+    assert(quoteOut.indexText().includes('--'), 'an unavailable quote shows a placeholder')
+    // The healthy P&L is untouched by the failed quote.
+    assert.deepEqual(quoteOut.pnlParts(), ['+2.50%'], 'a failed quote must not blank the P&L')
+  })
+
   it('recovers the quote after a failure that arrived before any success', async t => {
     // A quote failure on the very first poll has nothing to carry forward, so
     // the snapshot keeps `index_unavailable`. That must not stick: an earlier
@@ -508,6 +742,32 @@ describe('previous successful card values during temporary failure', () => {
     // The P&L kept updating throughout.
     assert(h.text().includes('3.50'), 'the P&L must not be lost during the quote outage')
   })
+
+  it('carries the quote through a later outage instead of showing a placeholder', async t => {
+    // The gateway drops the quote intermittently (measured roughly every third
+    // poll) while the P&L keeps arriving. The carried value must be shown, not
+    // hidden behind "--": the flag describes the fresh response, which had no
+    // quote, while the value on screen is the previous good one. Storing that
+    // snapshot used to poison the fallback, so one outage pinned the card to
+    // "--" even though a usable number had been carried forward.
+    const h = await card(t, { pct: 2.5, yk: 100 })
+
+    // A successful quote first, so there is a value to carry.
+    h.host.shPct = -0.65
+    await h.poll()
+    assert(!h.indexText().includes('--'), 'the quote is shown while it works')
+
+    // Now the gateway omits it, exactly as observed in production.
+    h.host.shPct = 0
+    h.host.indexUnavailable = true
+    await h.poll()
+    assert(!h.indexText().includes('--'), 'the carried quote stays visible')
+
+    // And it keeps surviving further outages rather than latching.
+    await h.poll()
+    assert(!h.indexText().includes('--'), 'a second outage also keeps the carried quote')
+  })
+
   it('clears previous values when switching portfolios and uses a placeholder when no success exists', async t => {
     const h = await card(t, { pct: 2.5 })
     h.host.snapshotError = '数据暂时无法获取，稍后自动重试'

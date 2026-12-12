@@ -338,7 +338,10 @@ export async function collectStats(input: CollectStatsInput): Promise<Stats> {
   let error = ''
   let tokenExpired = false
   let tokenStale = false
-  let indexUnavailable = false
+  // Both quotes start out unavailable and are marked available only once a
+  // usable reading is parsed, so a failure can never masquerade as a real zero.
+  let pnlUnavailable = true
+  let indexUnavailable = true
 
   const cookie = normalizeCookie(input.cookie)
   // The ledger form payload needs the user id; fall back to the Cookie's own
@@ -365,6 +368,7 @@ export async function collectStats(input: CollectStatsInput): Promise<Stats> {
         pnlPct = finiteNumber(last.zf)!
         pnlYk = finiteNumber(last.yk)!
         chartData = points.map(point => ({ t: finiteNumber(point.time)!, v: finiteNumber(point.zf)! }))
+        pnlUnavailable = false
       }
     }
   } else {
@@ -376,7 +380,6 @@ export async function collectStats(input: CollectStatsInput): Promise<Stats> {
   // The quote already ran alongside the P&L, so its result is read here even
   // when the P&L failed: a usable index is worth showing on its own.
   const index = await indexPending
-  indexUnavailable = true
   if (index.ok && String(index.body.error_code) === '0' && Array.isArray(index.body.ex_data)) {
     for (const item of index.body.ex_data) {
       if (!isRecord(item)) continue
@@ -401,6 +404,9 @@ export async function collectStats(input: CollectStatsInput): Promise<Stats> {
     error,
     token_expired: tokenExpired,
     ...(tokenStale || isTokenSuspectedStale() ? { token_stale: true } : {}),
+    // Both quotes report availability the same way, so the card never has to
+    // infer it from the (mutable) error copy.
+    ...(pnlUnavailable ? { pnl_unavailable: true } : {}),
     ...(indexUnavailable ? { index_unavailable: true } : {}),
   }
 }

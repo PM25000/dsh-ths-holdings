@@ -76,6 +76,33 @@ let tokenSpent = false
 let pendingRefresh: Promise<void> | undefined
 let releaseRefresh: (() => void) | undefined
 
+/**
+ * Requests sent with the current token, and the count at which to retire it.
+ *
+ * The quota measured 5-9 requests per `v` across five tokens, so waiting for
+ * the gateway to refuse means every token ends with a visible failure. Retiring
+ * one early turns that into a background swap. The threshold is well below the
+ * observed minimum: a snapshot costs two requests, so this retires a token
+ * after two snapshots and never risks the fifth request being refused.
+ */
+let requestsOnToken = 0
+const RETIRE_AFTER_REQUESTS = 4
+
+/**
+ * Whether the current token is close enough to its quota to replace it now.
+ *
+ * The host uses this to refresh in the background, before a refusal the user
+ * would see.
+ */
+export function shouldRetireToken(): boolean {
+  return requestsOnToken >= RETIRE_AFTER_REQUESTS
+}
+
+/** Requests already sent with the current token; for diagnostics and tests. */
+export function requestsUsedOnToken(): number {
+  return requestsOnToken
+}
+
 /** Whether the stored `v` has spent its request quota. */
 export function isTokenSuspectedStale(): boolean {
   return tokenSpent
@@ -105,7 +132,11 @@ export function beginTokenRefresh(): void {
  * @param refreshed - whether a usable replacement token was stored.
  */
 export function resolveTokenRefresh(refreshed: boolean): void {
-  if (refreshed) tokenSpent = false
+  if (refreshed) {
+    tokenSpent = false
+    // A replacement token starts with a full quota.
+    requestsOnToken = 0
+  }
   const release = releaseRefresh
   pendingRefresh = undefined
   releaseRefresh = undefined
@@ -121,6 +152,7 @@ export function isTokenRefreshPending(): boolean {
 export function resetLedgerThrottle(): void {
   nextAllowedAt = 0
   tokenSpent = false
+  requestsOnToken = 0
   pendingRefresh = undefined
   releaseRefresh = undefined
   gate = Promise.resolve()
@@ -216,9 +248,10 @@ export async function fetchLedger(fetchImpl: FetchLike, url: string, init: Reque
       transientRetries++
     }
     if (response) {
-      // A refusal spends the token. The host observes the returned verdict and
-      // starts minting a replacement, so the request that meets the refusal
-      // simply reports it.
+      // Each response spends one unit of the token's quota, whatever it said.
+      requestsOnToken++
+      // A refusal spends the rest: the host observes the returned verdict and
+      // starts minting a replacement, so this request simply reports it.
       if (response.status === 403) tokenSpent = true
       const transient = options.retryTransient
         && (response.status === 429 || response.status >= 500 && response.status <= 599)

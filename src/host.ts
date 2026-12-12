@@ -16,7 +16,7 @@ import { CookieAcquirer } from './acquire.ts'
 import { settingHandler } from './settings.ts'
 import { TokenRefreshScheduler } from './token-refresh-scheduler.ts'
 import { collectStats, cookieField, INDEX_URL, normalizeCookie, PNL_URL, type Portfolio, verifyCookie } from './fetch.ts'
-import { DEFAULT_REQUEST_TIMEOUT_MS } from './transport.ts'
+import { DEFAULT_REQUEST_TIMEOUT_MS, shouldRetireToken } from './transport.ts'
 import type { ConnectionView, Stats } from './types.ts'
 import { LedgerClient } from './ledger.ts'
 import { McpAuth } from './mcp-auth.ts'
@@ -233,12 +233,13 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
           spacingMs: spec.spacingMs,
         })
         writeJson(res, 200, { ...stats, poll_ms: spec.pollMs })
-        // Two verdicts schedule a new token. A 401 means the session is gone;
+        // Three verdicts schedule a new token. A 401 means the session is gone;
         // `token_stale` means the stored `v` is no longer accepted, which a
         // windowless re-mint fixes (measured 8/10 after refresh versus 0/10
-        // before). A plain rate-limit refusal schedules nothing: waiting is the
-        // cure there, and a refresh would only spend a browser launch.
-        if (stats.token_expired || stats.token_stale === true) scheduleTokenRefresh()
+        // before). `shouldRetireToken` is the proactive case: the quota measured
+        // 5-9 requests per token, so retiring one early replaces a refusal the
+        // user would see with a swap they do not.
+        if (stats.token_expired || stats.token_stale === true || shouldRetireToken()) scheduleTokenRefresh()
         // A rejection that names the account rather than the token means the
         // cached key is stale (the ledger was renamed or removed), so drop it
         // and let the next poll re-discover instead of failing forever.
@@ -399,22 +400,4 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
   addRoute('/api/stock-pnl/acquire/status', (_req, res) => { writeJson(res, 200, acquirer.status()) })
   addRoute('/api/stock-pnl/acquire/check', async (_req, res) => { writeJson(res, 200, await acquirer.check()) })
   addRoute('/api/stock-pnl/acquire/cancel', async (_req, res) => { writeJson(res, 200, await acquirer.cancel()) })
-
-  // Manual token refresh: the same windowless run the 403 path schedules, but
-  // requested by the user and therefore not subject to the interval gate.
-  addRoute('/api/stock-pnl/refresh-token', async (_req, res) => {
-    try {
-      tokenRefresh.reset()
-      const outcome = await tokenRefresh.trigger()
-      writeJson(res, 200, {
-        ok: outcome.kind === 'refreshed',
-        outcome: outcome.kind,
-        ...(outcome.kind === 'failed' ? { error: outcome.detail } : {}),
-        ...(outcome.kind === 'unmergeable' ? { error: `无法合并新令牌（${outcome.reason}）` } : {}),
-      })
-    } catch (error) {
-      ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-      writeJson(res, 503, { ok: false, error: '令牌刷新失败，请重试' })
-    }
-  })
 }

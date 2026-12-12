@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
 import {
-  beginTokenRefresh, DEFAULT_REQUEST_TIMEOUT_MS, fetchLedger, isTokenSuspectedStale, resetLedgerThrottle, resolveTokenRefresh,
+  beginTokenRefresh, DEFAULT_REQUEST_TIMEOUT_MS, fetchLedger, isTokenSuspectedStale,
+  requestsUsedOnToken, resetLedgerThrottle, resolveTokenRefresh, shouldRetireToken,
 } from '../src/transport.ts'
 
 describe('bounded ledger transport recovery', () => {
@@ -86,6 +87,29 @@ describe('bounded ledger transport recovery', () => {
       await fetchLedger(async () => { count++; return new Response('{"error_code":"1"}', { status }) }, 'https://ledger.test/read', {})
       assert.equal(count, 1)
     }
+  })
+  it('retires a token before its quota runs out', async () => {
+    // The quota measured 5-9 requests per token, so waiting for the gateway to
+    // refuse means every token ends with a failure the user sees. The count
+    // lets the host swap one in the background instead.
+    const call = async (): Promise<void> => {
+      await fetchLedger(async () => new Response('', { status: 200 }), 'https://ledger.test/read', {}, { skipThrottle: true })
+    }
+    for (let i = 0; i < 3; i++) {
+      await call()
+      assert.equal(shouldRetireToken(), false, `request ${i + 1} must not retire the token yet`)
+    }
+    await call()
+    assert.equal(requestsUsedOnToken(), 4)
+    assert.equal(shouldRetireToken(), true, 'the token is retired before the observed minimum')
+  })
+  it('gives a replacement token a full quota', async () => {
+    await fetchLedger(async () => new Response('', { status: 200 }), 'https://ledger.test/read', {}, { skipThrottle: true })
+    assert.equal(requestsUsedOnToken(), 1)
+    beginTokenRefresh()
+    resolveTokenRefresh(true)
+    assert.equal(requestsUsedOnToken(), 0, 'a new token starts fresh')
+    assert.equal(shouldRetireToken(), false)
   })
   it('retries a 5xx once and preserves the exact request across attempts', async () => {
     // The clock stays at zero, so both waits are visible: the 300 ms backoff
