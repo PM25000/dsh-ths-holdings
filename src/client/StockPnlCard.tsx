@@ -73,9 +73,11 @@ function colorClass(n: number): string {
 }
 
 /** Keep each numeric value together, with a deliberate wrap between amount and percentage. */
-function PnlValue({ pct, yk, showAmount, offline }: { pct: number; yk: number; showAmount: boolean; offline: boolean }): ReactNode {
+function PnlValue({ pct, yk, showAmount, blank }: { pct: number; yk: number; showAmount: boolean; blank: boolean }): ReactNode {
   const percent = pct > 0 ? `+${pct.toFixed(2)}%` : pct < 0 ? `${pct.toFixed(2)}%` : '0.00%'
-  if (offline) return <span className={css.pnlPart}>--</span>
+  // Only a card with nothing at all to show blanks out; a refresh in flight
+  // keeps displaying the previous values.
+  if (blank) return <span className={css.pnlPart}>--</span>
   if (!showAmount) return <span className={css.pnlPart}>{percent}</span>
   const amount = yk > 0 ? `¥+${yk.toFixed(2)}` : yk < 0 ? `¥${yk.toFixed(2)}` : '¥0.00'
   return <>
@@ -116,10 +118,71 @@ function MiniChart({ data, last }: { data: readonly { t: number; v: number }[]; 
   )
 }
 
+/**
+ * Where the last accepted snapshot is cached between page loads.
+ *
+ * Without this the card has nothing to show for the first poll after a reload:
+ * it renders "--" and "等待数据…" even though the previous values were known,
+ * and a refresh that takes a few seconds looks like lost data.
+ */
+const SNAPSHOT_CACHE_KEY = 'stock-pnl-last-snapshot'
+
+/**
+ * The cached snapshot, or `null` when absent or unreadable.
+ *
+ * Only the display fields are kept; the cache is a rendering hint, never a
+ * substitute for a live read, so a malformed entry is dropped rather than
+ * trusted.
+ */
+function readCachedSnapshot(): Snapshot | null {
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_CACHE_KEY)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const candidate = parsed as Snapshot
+    if (typeof candidate.pnl_pct !== 'number' || typeof candidate.pnl_yk !== 'number') return null
+    if (typeof candidate.sh_pct !== 'number' || typeof candidate.updated_at !== 'string') return null
+    if (!Array.isArray(candidate.chart_data)) return null
+    return candidate
+  } catch {
+    return null
+  }
+}
+
+/** Persist the display fields of an accepted snapshot; failures are ignored. */
+function writeCachedSnapshot(snapshot: Snapshot): void {
+  try {
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
+      pnl_pct: snapshot.pnl_pct,
+      pnl_yk: snapshot.pnl_yk,
+      sh_pct: snapshot.sh_pct,
+      chart_data: snapshot.chart_data,
+      updated_at: snapshot.updated_at,
+      error: '',
+      token_expired: false,
+      source: snapshot.source,
+      ...(snapshot.index_unavailable ? { index_unavailable: true } : {}),
+    }))
+  } catch {
+    // A full or unavailable store only costs the warm start.
+  }
+}
+
+/** Forget the cache when the account or portfolio changes. */
+function clearCachedSnapshot(): void {
+  try { localStorage.removeItem(SNAPSHOT_CACHE_KEY) } catch { /* nothing to do */ }
+}
+
 /** The floating card, exported for the `shell.overlay` registration. */
 export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly = false, settingsRevision }: StockPnlInjected): ReactNode {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const [offline, setOffline] = useState(false)
+  // Seed from the last accepted snapshot so a reload shows the previous values
+// while the first poll runs, instead of "--" and "等待数据…". The entry is
+// marked stale so the footer still reports when it was actually captured.
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(() => {
+    const cached = readCachedSnapshot()
+    return cached === null ? null : { ...cached, stale: true }
+  })
   const [collapsed, setCollapsed] = useState(false)
   const [editing, setEditing] = useState(settingsOnly)
   const cookieId = useId()
@@ -129,7 +192,9 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   const [saved, setSaved] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   const refreshGeneration = useRef(refreshKey)
-  const previousSnapshot = useRef<Snapshot | null>(null)
+  // Seeded from the cache for the same reason as `snapshot`: the first poll
+  // should be able to fall back to the previous values rather than to nothing.
+  const previousSnapshot = useRef<Snapshot | null>(readCachedSnapshot())
   const acceptedSettingsRevision = useRef(settingsRevision)
   const [updating, setUpdating] = useState(false)
   const updateData = useRef<(() => Promise<void>) | null>(null)
@@ -212,7 +277,15 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
 
   /** The inline style that pins the card to a dragged `top`; `undefined` uses the CSS default. */
   const cardStyle = top === null ? undefined : { top: `${top}px`, bottom: 'auto' }
-  const unavailable = offline || snapshot === null || snapshot.error !== '' && !snapshot.stale
+  /**
+   * Whether the card has no values to show at all.
+   *
+   * A cached snapshot counts as showable: during the first poll after a reload,
+   * or while a refresh is in flight, the previous values are still the best
+   * information available and blanking them made a routine refresh look like
+   * lost data. The `stale` marker is what tells the reader they are old.
+   */
+  const unavailable = snapshot === null || snapshot.error !== '' && !snapshot.stale
   const indexUnavailable = unavailable || snapshot?.index_unavailable === true
 
   useEffect(() => {
@@ -266,7 +339,9 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
       lastGood = null
       previousSnapshot.current = null
       setSnapshot(null)
-      setOffline(false)
+      // The cached values belong to the previous account or portfolio, so they
+      // must not be shown as if they were the new selection's.
+      clearCachedSnapshot()
     }
     const tick = async (): Promise<void> => {
       if (disposed || running) return
@@ -295,16 +370,17 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
           if (!withIndex.index_unavailable) lastGood = withIndex
           previousSnapshot.current = withIndex
           setSnapshot(withIndex)
+          // Remember the accepted values so the next page load can show them
+          // immediately instead of an empty card.
+          writeCachedSnapshot(withIndex)
         } else {
           setSnapshot(lastGood ? { ...lastGood, stale: true, error: next.error || '指数暂未更新，显示上次数据', token_expired: next.token_expired, poll_ms: next.poll_ms } : next)
         }
-        setOffline(false)
       } catch {
         if (disposed) return
-        if (lastGood) {
-          setSnapshot({ ...lastGood, stale: true, error: '暂时无法更新，显示上次数据' })
-          setOffline(false)
-        } else setOffline(true)
+        // A failed poll keeps the previous values marked stale rather than
+        // blanking the card; only a card with nothing cached stays empty.
+        if (lastGood) setSnapshot({ ...lastGood, stale: true, error: '暂时无法更新，显示上次数据' })
       } finally {
         running = false
         if (!disposed) {
@@ -796,7 +872,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         title={snapshot?.stale ? '显示上次数据，请展开查看更新时间' : '点击展开'}
       >
         <span className={css.pillLabel}>今日盈亏</span>
-        <span className={clsx(css.pillValue, css.pnlValue)}><PnlValue pct={pnl} yk={yk} showAmount={showAmount} offline={unavailable} /></span>
+        <span className={clsx(css.pillValue, css.pnlValue)}><PnlValue pct={pnl} yk={yk} showAmount={showAmount} blank={unavailable} /></span>
       </button>
     )
   }
@@ -823,7 +899,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
           title="点击收起"
         >
           <span className={css.headerLabel}><span className={css.collapseHint}>▾</span>今日盈亏</span>
-          <span className={clsx(css.value, css.pnlValue, colorClass(pnlSign) === 'up' && css.up, colorClass(pnlSign) === 'down' && css.down)}><PnlValue pct={pnl} yk={yk} showAmount={showAmount} offline={unavailable} /></span>
+          <span className={clsx(css.value, css.pnlValue, colorClass(pnlSign) === 'up' && css.up, colorClass(pnlSign) === 'down' && css.down)}><PnlValue pct={pnl} yk={yk} showAmount={showAmount} blank={unavailable} /></span>
         </button>
         <button
           type="button"
@@ -836,7 +912,10 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         </button>
       </div>
 
-      {offline ? <div className={css.error}>连接中...</div> : unavailable ? null : <MiniChart data={snapshot?.chart_data ?? []} last={pnl} />}
+      {/* A dropped connection still shows the last chart rather than replacing
+          it with a message: the values remain the best available reading, and
+          the footer already reports the update time. */}
+      {unavailable ? null : <MiniChart data={snapshot?.chart_data ?? []} last={pnl} />}
       <div className={css.row}>
         <span className={css.label}>上证指数</span>
         <span className={clsx(css.value, css.small, colorClass(sh) === 'up' && css.up, colorClass(sh) === 'down' && css.down)}>{indexUnavailable ? '--' : signed(sh)}</span>

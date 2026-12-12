@@ -26,10 +26,13 @@ async function card(t: TestContext, options: {
   showAmount?: boolean; pct?: number; yk?: number; offline?: boolean; error?: string
   savedFundKey?: string | null; portfolios?: readonly string[]
   settingsOnly?: boolean; settingsRevision?: number
+  /** Pre-seed the persisted snapshot so the card starts warm, as after a reload. */
+  cachedSnapshot?: unknown
 } = {}) {
   const stored = new Map<string, string>()
   if (options.savedFundKey !== null) stored.set('stock-pnl-fund-key', options.savedFundKey ?? 'old-fund')
   if (options.showAmount) stored.set('stock-pnl-show-amount', 'true')
+  if (options.cachedSnapshot !== undefined) stored.set('stock-pnl-last-snapshot', JSON.stringify(options.cachedSnapshot))
   const intervals = new Map<number, () => void>()
   const timeouts = new Map<number, () => void>()
   const statuses: Promise<AcquireStatusView>[] = []
@@ -485,6 +488,44 @@ describe('previous successful card values during temporary failure', () => {
     assert.deepEqual(h.pnlParts(), ['--']); assert(!h.text().includes('+2.50%'))
     const empty = await card(t, { error: '数据暂时无法获取，稍后自动重试' })
     assert.deepEqual(empty.pnlParts(), ['--'])
+  })
+
+  it('never renders a malformed persisted snapshot', async t => {
+    // A corrupt cache must be ignored rather than rendered as NaN or throwing.
+    const h = await card(t, { cachedSnapshot: { pnl_pct: 'not-a-number' } })
+    assert.ok(h.pnlParts().length > 0)
+    assert(!h.text().includes('NaN'))
+  })
+
+  it('writes the accepted snapshot to the cache for the next load', async t => {
+    const h = await card(t, { pct: 1.25, yk: 50 })
+    await h.poll()
+    // The card persists what it accepted, so a later load can start warm.
+    const cached = h.stored.get('stock-pnl-last-snapshot')
+    assert.ok(cached, 'the accepted snapshot must be cached')
+    const parsed = JSON.parse(cached!) as { pnl_pct: number; pnl_yk: number; error: string }
+    assert.equal(parsed.pnl_pct, 1.25)
+    assert.equal(parsed.pnl_yk, 50)
+    // The cached copy is a display hint, so it never carries a live error.
+    assert.equal(parsed.error, '')
+  })
+
+  it('does not carry the previous portfolio values into a new selection', async t => {
+    const h = await card(t, { pct: 1.25, yk: 50 })
+    await h.poll()
+    assert.ok(h.stored.get('stock-pnl-last-snapshot'), 'cached after a successful poll')
+
+    // Switching portfolios makes the next response describe a different
+    // account, so the card must stop showing the old numbers immediately
+    // rather than presenting them as the new selection's.
+    h.host.snapshotPct = 9.5; h.host.snapshotYk = 900
+    await h.toggle(); await h.select('new-portfolio')
+    assert(!h.text().includes('1.25'), 'the previous portfolio values must be cleared')
+
+    // The fresh poll caches its own values.
+    await h.poll()
+    const cached = JSON.parse(h.stored.get('stock-pnl-last-snapshot')!) as { pnl_pct: number }
+    assert.equal(cached.pnl_pct, 9.5)
   })
   it('shows temporary verification failure without labelling the Cookie invalid', async t => {
     const h = await card(t)
