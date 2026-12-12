@@ -343,9 +343,24 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
       // must not be shown as if they were the new selection's.
       clearCachedSnapshot()
     }
-    const tick = async (): Promise<void> => {
-      if (disposed || running) return
+    /**
+     * The poll currently in flight, or `undefined` when idle.
+     *
+     * Assigned by `startTick` and cleared in its `finally`, so a manual update
+     * can wait for the poll that is actually running rather than a stale one.
+     */
+    let inFlight: Promise<void> | undefined
+    /** Whether a manual click is already waiting to run its trailing request. */
+    let manualQueued = false
+    /** Begin a poll unless one is already running; returns the active promise. */
+    const startTick = (): Promise<void> => {
+      if (disposed || running) return inFlight ?? Promise.resolve()
       running = true
+      const done = performTick().finally(() => { running = false; inFlight = undefined })
+      inFlight = done
+      return done
+    }
+    const performTick = async (): Promise<void> => {
       if (timer !== undefined) clearTimeout(timer)
       setUpdating(true)
       let interval = pollMs ?? DEFAULT_POLL_MS
@@ -361,20 +376,48 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
           setSnapshot(next)
         } else if (next.error === '') {
           // The quote can fail on its own (its request is separate from the
-          // P&L one). Keep the fresh P&L but carry the previous index and its
-          // timestamp forward, so a partial snapshot is neither discarded nor
-          // presented as fully fresh.
-          const withIndex = next.index_unavailable && lastGood !== null
-            ? { ...lastGood, pnl_pct: next.pnl_pct, pnl_yk: next.pnl_yk, chart_data: next.chart_data, poll_ms: next.poll_ms, stale: false }
+          // P&L one). Keep the fresh P&L but carry the *previous index value*
+          // forward, so a partial snapshot is neither discarded nor presented
+          // as fully fresh.
+          //
+          // The carried snapshot must drop `index_unavailable` unless there was
+          // genuinely no earlier index to reuse. Copying the flag wholesale made
+          // it sticky: once a failure landed while `lastGood` was still null,
+          // every later snapshot inherited `true` and the quote stayed "--"
+          // forever even after it started working again.
+          const previous = lastGood
+          // Carry the previous quote and timestamp forward only when there is a
+          // usable quote to carry and the fresh response genuinely lacks one.
+          // The carried fields are listed explicitly rather than spreading
+          // `previous` wholesale: that spread also kept its `updated_at`, which
+          // made a recovering poll look older than it was.
+          const carryIndex = next.index_unavailable && previous !== null && !previous.index_unavailable
+          const withIndex: Snapshot = carryIndex
+            ? {
+                ...next,
+                sh_pct: previous!.sh_pct,
+                updated_at: previous!.updated_at,
+                stale: true,
+              }
             : next
-          if (!withIndex.index_unavailable) lastGood = withIndex
+          // Track the latest usable P&L whether or not the quote arrived: the
+          // fallback below needs it, and gating on `index_unavailable` left it
+          // null forever when the quote was the thing that kept failing, which
+          // made the next refusal blank the whole card to zero.
+          lastGood = withIndex
           previousSnapshot.current = withIndex
           setSnapshot(withIndex)
           // Remember the accepted values so the next page load can show them
           // immediately instead of an empty card.
           writeCachedSnapshot(withIndex)
         } else {
-          setSnapshot(lastGood ? { ...lastGood, stale: true, error: next.error || '指数暂未更新，显示上次数据', token_expired: next.token_expired, poll_ms: next.poll_ms } : next)
+          // The gateway reports a refusal as zeroed values plus an error, so
+          // `next` alone would flash 0.00% before the retry lands. Keep the
+          // previous values and only say why they are old; a card that has
+          // nothing yet keeps the placeholder rather than inventing a zero.
+          setSnapshot(lastGood
+            ? { ...lastGood, stale: true, error: next.error || '指数暂未更新，显示上次数据', token_expired: next.token_expired, poll_ms: next.poll_ms }
+            : { ...next, pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [] })
         }
       } catch {
         if (disposed) return
@@ -382,28 +425,40 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         // blanking the card; only a card with nothing cached stays empty.
         if (lastGood) setSnapshot({ ...lastGood, stale: true, error: '暂时无法更新，显示上次数据' })
       } finally {
-        running = false
         if (!disposed) {
           setUpdating(false)
-          timer = setTimeout(() => { void tick() }, interval)
+          timer = setTimeout(() => { void startTick() }, interval)
         }
       }
     }
-    // Manual updates share this generation's last successful snapshot and
-    // request guard. A click during an in-flight poll waits for that poll
-    // instead of being dropped: swallowing it made the button look dead
-    // whenever the background refresh happened to be running.
-    let pending: Promise<void> | undefined
+    // Manual updates run the same poll as the background timer, so they share
+    // its snapshot bookkeeping and request guard.
+    //
+    // Two things must hold. A click during an in-flight poll has to produce a
+    // *new* request rather than being dropped, and the wait has to observe the
+    // poll that is actually running. Awaiting `startTick`'s own return value
+    // satisfies both: by the time it resolves, the guard is released and the
+    // call below issues a fresh request.
     const manualUpdate = async (): Promise<void> => {
       if (disposed) return
-      if (running) await pending?.catch(() => {})
-      if (disposed) return
-      await tick()
+      // A click while a poll is running must still end in a fresh request, but
+      // repeated clicks must not each queue one: a burst of queued polls is
+      // exactly what the guard exists to prevent. Coalescing into a single
+      // trailing request gives both — the click is honoured, and it is honoured
+      // once.
+      if (manualQueued) return
+      manualQueued = true
+      try {
+        // Wait out whatever is running; a failed poll must not block the retry.
+        while (inFlight) await inFlight.catch(() => {})
+        if (disposed) return
+        await startTick()
+      } finally {
+        manualQueued = false
+      }
     }
     updateData.current = manualUpdate
-    const poll = tick()
-    pending = poll
-    void poll
+    void startTick()
     return () => {
       disposed = true
       if (updateData.current === manualUpdate) updateData.current = null

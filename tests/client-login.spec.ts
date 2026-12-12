@@ -26,6 +26,8 @@ async function card(t: TestContext, options: {
   showAmount?: boolean; pct?: number; yk?: number; offline?: boolean; error?: string
   savedFundKey?: string | null; portfolios?: readonly string[]
   settingsOnly?: boolean; settingsRevision?: number
+  /** Start with the quote unavailable, so the first poll has no index to carry. */
+  indexUnavailable?: boolean
   /** Pre-seed the persisted snapshot so the card starts warm, as after a reload. */
   cachedSnapshot?: unknown
 } = {}) {
@@ -47,7 +49,7 @@ async function card(t: TestContext, options: {
     status: { state: 'idle' } as AcquireStatusView,
     fund: 'old-fund',
     snapshotError: options.error ?? '', snapshotOffline: options.offline ?? false,
-    snapshotTime: '2026-09-23T00:00:00Z', indexUnavailable: false,
+    snapshotTime: '2026-09-23T00:00:00Z', indexUnavailable: options.indexUnavailable ?? false,
     portfoliosUnavailable: false,
     snapshotPct: options.pct ?? 0, snapshotYk: options.yk ?? 0,
     valid: undefined as boolean | undefined,
@@ -125,6 +127,12 @@ async function card(t: TestContext, options: {
     pnlParts: () => renderer.root.findAllByType('span')
       .filter(node => node.props.className?.split(' ').includes('pnlPart'))
       .map(node => node.children.join('')),
+    /** The quote row's rendered value; `--` means the index was unavailable. */
+    indexText: () => {
+      const spans = renderer.root.findAllByType('span')
+        .filter(node => node.props.className?.split(' ').includes('small'))
+      return spans.map(node => node.children.map(child => typeof child === 'string' ? child : '').join('')).join('|')
+    },
     collapse: () => act(async () => { renderer.root.findByProps({ 'aria-label': '收起今日盈亏' }).props.onClick() }),
     expand: () => act(async () => { renderer.root.findByProps({ 'aria-label': '展开今日盈亏' }).props.onClick() }),
     setCardHeight: (height: number) => { cardBox.offsetHeight = height },
@@ -481,13 +489,40 @@ describe('previous successful card values during temporary failure', () => {
     h.host.indexUnavailable = false; await h.poll()
     assert.notEqual(h.footer(), updated); assert(!h.text().includes('数据暂时无法获取'))
   })
+
+  it('recovers the quote after a failure that arrived before any success', async t => {
+    // A quote failure on the very first poll has nothing to carry forward, so
+    // the snapshot keeps `index_unavailable`. That must not stick: an earlier
+    // version copied the flag into every later snapshot, leaving the quote at
+    // "--" long after the gateway answered again.
+    const h = await card(t, { pct: 2.5, yk: 100, indexUnavailable: true })
+
+    // The mount poll already failed the quote; with nothing cached the card
+    // shows the placeholder.
+    assert(h.indexText().includes('--'), 'with nothing to carry, the quote reads unavailable')
+
+    h.host.indexUnavailable = false
+    h.host.snapshotPct = 3.5
+    await h.poll()
+    assert(!h.indexText().includes('--'), 'a later successful quote must clear the flag')
+    // The P&L kept updating throughout.
+    assert(h.text().includes('3.50'), 'the P&L must not be lost during the quote outage')
+  })
   it('clears previous values when switching portfolios and uses a placeholder when no success exists', async t => {
     const h = await card(t, { pct: 2.5 })
     h.host.snapshotError = '数据暂时无法获取，稍后自动重试'
     await h.toggle(); await h.select('new-portfolio')
     assert.deepEqual(h.pnlParts(), ['--']); assert(!h.text().includes('+2.50%'))
-    const empty = await card(t, { error: '数据暂时无法获取，稍后自动重试' })
-    assert.deepEqual(empty.pnlParts(), ['--'])
+  })
+
+  it('does not flash a zero when a refusal arrives with nothing cached', async t => {
+    // The gateway reports a refusal as zeroed values plus an error. A card with
+    // no previous values must keep the placeholder rather than briefly showing
+    // 0.00%, which reads as a real (and alarming) flat day.
+    const h = await card(t, { showAmount: true, error: '正在自动更新登录令牌…' })
+    assert.deepEqual(h.pnlParts(), ['--'])
+    assert(!h.text().includes('¥0.00'))
+    assert(!h.text().includes('(0.00%)'))
   })
 
   it('never renders a malformed persisted snapshot', async t => {
