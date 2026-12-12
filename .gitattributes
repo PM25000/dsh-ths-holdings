@@ -1,0 +1,24 @@
+# Normalize line endings at the repository level.
+#
+# `core.autocrlf=true` is a per-clone setting, so a clone without it produced a
+# mixed working tree and every edit re-touched whole files. Declaring the policy
+# here makes the checkout identical everywhere: the repository stores LF and a
+# Windows checkout materialises CRLF.
+* text=auto eol=crlf
+
+# Shell scripts and CI definitions must keep LF, because a CRLF shebang or a
+# CRLF-terminated workflow file breaks on the runner.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+.github/** text eol=lf
+
+# Binary assets must never be converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.svg text eol=lf
+*.tgz binary
+*.zip binary
