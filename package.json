@@ -171,6 +171,7 @@
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",
     "assets/**/*.png",
+    "assets/npm-download-history.svg",
     "README.md",
     "README.zh.md",
     "LICENSE",

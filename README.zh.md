@@ -153,7 +153,7 @@ dsh plugin --profile web add dsh-ths-holdings
 
 ## npm 累计下载量
 
-[![dsh-ths-holdings 的 npm 累计下载量](assets/npm-download-history.svg)](https://www.npmjs.com/package/dsh-ths-holdings)
+[![dsh-ths-holdings 的 npm 累计下载量](https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/assets/npm-download-history.svg)](https://www.npmjs.com/package/dsh-ths-holdings)
 
 ## License
 

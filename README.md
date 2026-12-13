@@ -154,7 +154,7 @@ Have the assistant confirm the portfolio name and next run time. Scheduled repor
 
 ## npm Download History
 
-[![Cumulative npm downloads for dsh-ths-holdings](assets/npm-download-history.svg)](https://www.npmjs.com/package/dsh-ths-holdings)
+[![Cumulative npm downloads for dsh-ths-holdings](https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/assets/npm-download-history.svg)](https://www.npmjs.com/package/dsh-ths-holdings)
 
 ## License
 

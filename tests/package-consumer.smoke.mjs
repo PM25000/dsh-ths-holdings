@@ -39,6 +39,18 @@ globalThis.fetch=async (url,init)=>{
   return Response.json({error_code:'0',ex_data})
 }
 const packageRoot=new URL('../',import.meta.resolve('dsh-ths-holdings'))
+// The installed package must include the SVG and both READMEs must embed its public URL.
+const chartPath = 'assets/npm-download-history.svg'
+const chartUrl = 'https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/' + chartPath
+const [chart, ...readmes] = await Promise.all([chartPath, 'README.md', 'README.zh.md'].map(
+  path => readFile(new URL(path, packageRoot), 'utf8'),
+))
+assert(chart.startsWith('<svg ') && chart.trimEnd().endsWith('</svg>'), 'Expected a complete SVG')
+assert(/<path class="line" d="M[^"]+L[^"]+"/.test(chart), 'Expected a plotted download history')
+for (const readme of readmes) {
+  const images = [...readme.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)]
+  assert(images.some(([, url]) => url === chartUrl), 'The README must embed the public download chart')
+}
 const rows=parse(await readFile(new URL('cordis.patch.yml',packageRoot),'utf8')).flatMap(patch=>patch.insert??[])
 assert.equal(rows.length,2,'The installation declares exactly two feature components')
 const cardConfig={cookieEnv:'CUSTOM_COOKIE',fundKeyEnv:'CUSTOM_FUND',pollMs:3456,showCard:false}
