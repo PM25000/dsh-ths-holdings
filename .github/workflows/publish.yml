@@ -1,4 +1,5 @@
 # Push v<package.json version> to publish to npm, then create a GitHub Release.
+# Use docs/releases/<tag>.md from the tagged commit when available.
 # Manual runs only pack by default. Opting into npm publication requires the
 # same exact tag and does not create a GitHub Release.
 
@@ -141,6 +142,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
+
+      - name: Select release notes for this tag
+        id: notes
+        run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [[ -s "$notes" ]]; then
+            echo "path=$notes" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/download-artifact@v4
         with:
           name: npm-tarball
@@ -149,4 +163,5 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.tgz
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.path == '' }}
