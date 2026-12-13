@@ -1,12 +1,12 @@
 /** Strict read-only ledger acquisition shared by model tools and route adapters. */
 import Decimal from 'decimal.js'
 import { cookieField, normalizeCookie, type FetchLike } from './fetch.ts'
-import { fetchLedger } from './transport.ts'
+import { fetchLedger, type CookieRecovery } from './transport.ts'
 import type { PnlResult, PortfoliosResult, PositionsResult } from './report-schema.ts'
 
 const D = Decimal.clone({ precision: 40 })
 const BASE = 'https://tzzb.10jqka.com.cn/caishen_httpserver/tzzb/caishen_fund/'
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36'
 export interface LedgerConfig {
   cookieEnv: string
   fundKeyEnv: string
@@ -47,6 +47,19 @@ function total(values: (string | null)[]): string | null {
 function ratio(a: string | null, b: string | null): string | null {
   return a === null || b === null || new D(b).isZero() ? null : new D(a).div(b).times(100).toDecimalPlaces(6).toFixed()
 }
+export function validateHolding(
+  p: { count: string | null; price: string | null; value: string | null },
+  key: string, warn: (warning: string) => void,
+): void {
+  if ((p.price !== null && new D(p.price).isNegative()) || (p.value !== null && new D(p.value).isNegative())) {
+    throw new LedgerError('INVALID_RESPONSE', '持仓价格或市值为负数')
+  }
+  if (p.count !== null && new D(p.count).isNegative()) throw new LedgerError('UNSUPPORTED_ACCOUNT', '目前不支持空头或融资融券账本')
+  if (p.count !== null && p.price !== null && p.value !== null && new D(p.count).times(p.price).minus(p.value).abs().gt('0.01')) {
+    warn('POSITION_VALUE_MISMATCH:' + key)
+  }
+}
+
 function iso(value: unknown): string | null {
   const raw = scalar(value)
   if (!/^\d{13}$/.test(raw)) return null
@@ -67,6 +80,13 @@ export class LedgerClient {
     private readonly credentials: CredentialReader,
     private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init),
     private readonly now: () => Date = () => new Date(),
+    /**
+     * Test seam for the transport's inter-request spacing gate. Production
+     * leaves this undefined so the rate-limit spacing applies; tests that drive
+     * their own clock set it to `0` to keep their deadlines meaningful.
+     */
+    private readonly spacingMs?: number,
+    private readonly session?: CookieRecovery,
   ) {}
   private async read(ref: string, signal: AbortSignal): Promise<string | undefined> {
     abort(signal)
@@ -99,14 +119,14 @@ export class LedgerClient {
     abort(signal)
     let response: Response
     try {
-      response = await fetchLedger(this.fetchImpl, url, { method: 'POST', headers, body, signal }, { retryTransient: true })
+      response = await fetchLedger(this.fetchImpl, url, { method: 'POST', headers, body, signal }, { retryTransient: true, spacingMs: this.spacingMs, session: this.session })
     } catch {
       abort(signal)
       throw new LedgerError('NETWORK_ERROR', '账本网络请求失败')
     }
     if (response.status >= 300 && response.status < 400) throw new LedgerError('REDIRECT_REFUSED', '账本请求发生重定向，已停止')
     if (response.status === 401) throw new LedgerError('AUTH_REQUIRED', '登录状态已失效，请重新登录')
-    if (response.status === 403) throw new LedgerError('REQUEST_BLOCKED', '请求暂时被拒绝，请稍后重试')
+    if (response.status === 403) throw new LedgerError('REQUEST_BLOCKED', this.session?.message() ?? '请求暂时被拒绝，请稍后重试')
     if (response.status === 429 || response.status >= 500) throw new LedgerError('SERVICE_UNAVAILABLE', '账本服务暂时不可用')
     if (!response.ok) throw new LedgerError('HTTP_ERROR', '账本请求失败')
     let result: Row
@@ -169,12 +189,10 @@ export class LedgerClient {
           holding_profit: number(row.hold_profit), holding_pct: pct(row.hold_rate),
           day_profit: number(row.pre_profit), day_pct: pct(row.pre_rate),
           weight_in_positions_pct: pct(row.position_rate), weight_in_assets_pct: ratio(number(row.value), assets.total_asset) }
-        if ((p.price !== null && new D(p.price).isNegative()) || (p.value !== null && new D(p.value).isNegative())) throw new LedgerError('INVALID_RESPONSE', '持仓价格或市值为负数')
-        if (p.count !== null && new D(p.count).isNegative()) throw new LedgerError('UNSUPPORTED_ACCOUNT', '目前不支持空头或融资融券账本')
+        validateHolding(p, key, warning => warnings.push(warning))
         const expectedWeight = ratio(p.value, assets.total_value)
         if (p.weight_in_positions_pct !== null && expectedWeight !== null && new D(p.weight_in_positions_pct).minus(expectedWeight).abs().gt('0.0051')) warnings.push('POSITION_WEIGHT_MISMATCH:' + key)
         if (Object.values(p).some(v => v === null)) warnings.push('MISSING_POSITION_FIELDS:' + key)
-        if (p.count !== null && p.price !== null && p.value !== null && new D(p.count).times(p.price).minus(p.value).abs().gt('0.01')) warnings.push('POSITION_VALUE_MISMATCH:' + key)
         return p
       })
       if (Object.values(assets).some(v => v === null)) warnings.push('MISSING_ASSET_FIELDS')

@@ -20,7 +20,7 @@ function useComponents(store: ComponentStore) {
 }
 export function ComponentOverlay({ components, ...props }: Injected) {
   const state = useComponents(components)
-  return state.card ? <StockPnlOverlay {...props} settingsRevision={state.revision} /> : null
+  return state.card ? <StockPnlOverlay {...props} settingsRevision={state.revision} recovering={state.recovering} /> : null
 }
 export function ComponentPreferences({ components, t, ...props }: Injected & PropsLocale<'settings.ths-holdings'>) {
   const state = useComponents(components)
@@ -28,6 +28,6 @@ export function ComponentPreferences({ components, t, ...props }: Injected & Pro
   return <>
     {state.card ? <Preferences preferences={props.preferences} t={t} /> : <h2>{t('title')}</h2>}
     <h3>{t('connection')}</h3>
-    <StockPnlCard {...props} settingsOnly settingsRevision={state.revision} />
+    <StockPnlCard {...props} settingsOnly settingsRevision={state.revision} recovering={state.recovering} />
   </>
 }

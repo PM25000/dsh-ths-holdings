@@ -1,4 +1,5 @@
 import { LlmAdapter } from '__DSH_LLM_MODULE__'
+import { scheduleReport } from './schedule-api.mjs'
 export const name='ths-compat-probe'
 export const inject=['webServer','tools','skills']
 export function apply(ctx) {
@@ -20,8 +21,16 @@ export function apply(ctx) {
  }}),'ths desktop diagnostic')
  register('/api/ths-compat/model',async()=>{
   const skill=await ctx.skills.get('ths-portfolio-report')
-  const tools=ctx.tools.schemas().filter(t=>t.name.startsWith('ths_')).map(t=>t.name)
-  const result=tools.length ? await ctx.tools.execute({callId:'desktop-positions',name:'ths_get_positions',arguments:{portfolio_id:'compat-two'},signal:new AbortController().signal}) : undefined
+  const registry = typeof ctx.tools.getAll === 'function'
+  const tools=(registry ? ctx.tools.getAll() : ctx.tools.schemas()).filter(t=>t.name.startsWith('ths_')).map(t=>t.name)
+  let result
+  if (tools.length) {
+   const callId='desktop-positions', name='ths_get_positions', args={portfolio_id:'compat-two'}, signal=new AbortController().signal
+   if (registry || typeof ctx.tools.setExecutor === 'function') {
+    const reply=await ctx.tools.execute({calls:[{type:'tool_call',id:callId,name,arguments:JSON.stringify(args)}],signal})
+    result=reply.results[0].result
+   } else result=await ctx.tools.execute({callId,name,arguments:args,signal})
+  }
   return {skill:skill?.name,body:skill?.content,tools,result}
  })
  for (const component of ['card', 'skill']) for (const enabled of [true, false]) {
@@ -75,7 +84,7 @@ export function apply(ctx) {
     timer=setTimeout(()=>reject(new Error('Desktop scheduled report timeout')),15000)
     off=scheduleCtx.on('session/event',(session,event)=>{if(session.id===id&&event.type==='turn/end')resolve()})
    })
-   const record=await scheduleCtx.schedule.create(id,{title:'Desktop 持仓测试',prompt:'使用 ths-portfolio-report 查询 portfolio_id=compat-two，生成持仓报告。',after_seconds:2})
+   const record=await scheduleReport(scheduleCtx.schedule,handle.agent.session.id,'Desktop 持仓测试','使用 ths-portfolio-report 查询 portfolio_id=compat-two，生成持仓报告。')
    await scheduleCtx.sessions.flush(handle.agent.session)
    await handle.dispose()
    const cold=scheduleCtx.agents.get(id)===undefined
@@ -83,7 +92,7 @@ export function apply(ctx) {
    const restored=scheduleCtx.agents.get(id)
    await scheduleCtx.sessions.flush(restored.session)
    const events=restored.session.snapshotEvents()
-   const text=JSON.stringify(events)
+   const text=JSON.stringify(Array.from(events))
    if(!text.includes(report))throw new Error('Desktop report missing')
    const task=(await scheduleCtx.schedule.catalog()).find(x=>x.id===record.id)
    return {supported:true,mode:'installed-desktop-scripted-provider-synthetic-ledger',coldSessionRestored:cold&&restored!==handle.agent,skillLoaded:step===2,

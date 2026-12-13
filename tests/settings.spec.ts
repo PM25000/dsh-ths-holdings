@@ -19,6 +19,7 @@ async function host(fail = false, beforeSave?: () => Promise<void>) {
     get: () => undefined,
     logger: { warn: () => {} },
     credentials: {
+      unset: async (ref: string) => { values.delete(ref) },
       set: async (ref: string, value: string) => {
         await beforeSave?.()
         if (fail) throw new Error(`refused secret: ${value}`)
@@ -139,4 +140,27 @@ describe('settings host routes', () => {
     assert.equal((await fetch(url, json('userid=new'))).status, 200)
     assert.equal(h.values.get('CUSTOM_COOKIE'), 'userid=new')
   })
+})
+
+it('clears a previous account selection, keeps the same user selection and separates logout by source', async () => {
+  const h = await host()
+  const base = h.url + '/api/stock-pnl/'
+  const save = async (action: string, value: string) => assert.equal((await fetch(base + action, json(value))).status, 200)
+  await save('cookie', 'userid=A')
+  await save('fund-key', 'book-a')
+  await save('cookie', 'userid=A; sid=refreshed')
+  assert.equal(h.values.get('CUSTOM_FUND'), 'book-a')
+  await save('cookie', 'userid=B')
+  assert.equal(h.values.has('CUSTOM_FUND'), false)
+  await save('fund-key', 'book-b')
+  h.values.set('STOCK_PNL_MCP_TOKEN', JSON.stringify({ clientId: 'fixture', accessToken: 'test' }))
+  h.values.set('STOCK_PNL_MCP_FUND_KEY', 'manual_id:test')
+  for (const action of ['cookie/forget', 'mcp/forget']) {
+    assert.equal((await fetch(base + action)).status, 405)
+    assert.equal((await fetch(base + action, { ...json(''), headers: { Origin: 'https://other.test', 'Content-Type': 'application/json' } })).status, 403)
+  }
+  await save('mcp/forget', '')
+  assert.deepEqual([...h.values.keys()].sort(), ['CUSTOM_COOKIE', 'CUSTOM_FUND'])
+  await save('cookie/forget', '')
+  assert.equal(h.values.size, 0)
 })

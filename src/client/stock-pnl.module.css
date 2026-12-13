@@ -93,7 +93,56 @@
 .settings {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+}
+
+/* The card sits at the bottom of the viewport, so the panel opens above the
+   readout and closes downward with a bottom border and bottom padding. */
+.card .settings {
+  /* Let the readout size the card, even with long controls or portfolio names. */
+  contain: inline-size;
+  /* Keep the scrollbar inside the panel so it cannot widen the whole card. */
+  overflow-y: auto;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+  margin-bottom: 6px;
+  padding-bottom: 10px;
+}
+
+/* In very short windows, scroll the whole card so the settings stay usable. */
+@media (max-height: 340px) {
+  .card:not(.collapsed) {
+    scrollbar-gutter: stable;
+  }
+
+  .card .settings {
+    overflow: visible;
+  }
+}
+
+.sourcePanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.sourceTitle {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manualDetails {
+  font-size: 12px;
+}
+
+.manualDetails > summary {
+  cursor: pointer;
+}
+
+.manualDetails > :not(summary) {
+  margin-top: 6px;
 }
 
 .settingsLabel {
@@ -112,6 +161,7 @@
 
 .portfolioSelect {
   display: block;
+  box-sizing: border-box;
   width: 100%;
   padding: 4px 6px;
   border: 1px solid rgba(255, 255, 255, 0.2);
@@ -125,8 +175,17 @@
 .portfolioHeader {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
   margin-top: 6px;
+}
+
+/*
+ * The refresh button is pushed to the trailing edge, so the status text beside
+ * the label sits immediately after it rather than floating in the middle of the
+ * header.
+ */
+.portfolioHeader .refreshBtn {
+  margin-left: auto;
 }
 
 .refreshBtn {
@@ -214,13 +273,17 @@
 }
 
 .row {
+  contain: inline-size;
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 16px;
+  gap: 6px;
 }
 
 .label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 13px;
   opacity: 0.7;
 }
@@ -262,6 +325,11 @@
   color: #22c55e;
 }
 
+.chart,
+.chartPending {
+  flex-shrink: 0;
+}
+
 .chart {
   display: block;
   width: 100%;
@@ -269,12 +337,10 @@
 }
 
 .alert {
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: rgba(239, 68, 68, 0.85);
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #b4232e;
   color: #fff;
-  font-size: 12px;
-  text-align: center;
 }
 
 .error {
@@ -282,16 +348,38 @@
   opacity: 0.8;
 }
 
+/* Keep poll messages and timestamps on one line without resizing a pinned card. */
 .footer {
+  contain: inline-size;
+  display: flex;
+  justify-content: flex-start;
+  flex: none;
+  min-height: 15px;
+  line-height: 15px;
   font-size: 11px;
+}
+
+.footer > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stamp + span:not(:empty) {
+  margin-left: 8px;
+}
+
+.stamp {
+  flex: none;
+  max-width: 100%;
   opacity: 0.55;
-  text-align: center;
 }
 
 .settingsHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -328,6 +416,20 @@
 .acqTip {
   font-size: 11px;
   opacity: 0.6;
+}
+
+/*
+ * Placeholder shown while the intraday chart is re-read after a source switch.
+ * It occupies the chart's own slot so the card does not resize when the series
+ * arrives.
+ */
+.chartPending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  font-size: 11px;
+  opacity: 0.55;
 }
 
 .autoBtn {
@@ -419,4 +521,8 @@
   border-radius: 12px;
   color: #e0e0e0;
   background: #303238;
+}
+
+.stale {
+  opacity: 0.75;
 }

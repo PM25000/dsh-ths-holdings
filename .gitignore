@@ -1,6 +1,7 @@
 node_modules/
 lib/
 dist/
+.pnpm-store/
 .env
 *.tsbuildinfo
 .PHONY

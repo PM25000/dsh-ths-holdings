@@ -147,9 +147,12 @@ describe('strict ledger reads', () => {
 describe('model gateway failure', () => {
   it('keeps a persistent refusal separate from authentication failure', async () => {
     let blockedCalls = 0
-    const blocked = new LedgerClient({ ...config, requestTimeoutMs: 5000 }, async () => 'userid=test; sid=private', async () => { blockedCalls++; return new Response('private-cookie', { status: 403 }) })
+    // A refusal spends the token and is reported once; the host mints the
+    // replacement. Disabled spacing keeps the case fast.
+    const blocked = new LedgerClient({ ...config, requestTimeoutMs: 60_000 }, async () => 'userid=test; sid=private',
+      async () => { blockedCalls++; return new Response('private-cookie', { status: 403 }) }, () => new Date(), 0)
     const result = await blocked.list(signal())
-    assert.equal(result.code, 'REQUEST_BLOCKED'); assert.equal(result.data, null); assert.equal(blockedCalls, 3)
+    assert.equal(result.code, 'REQUEST_BLOCKED'); assert.equal(result.data, null); assert.equal(blockedCalls, 1)
     assert(!JSON.stringify(result).includes('private-cookie'))
   })
 })

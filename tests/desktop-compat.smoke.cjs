@@ -1,6 +1,7 @@
 /** Opt-in integration test against an installed Desktop, isolated from the user's DSH home. */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createServer } = require('node:http');
@@ -41,6 +42,7 @@ const diagnosticRoot=path.join(root,'probe');
 fs.mkdirSync(diagnosticRoot);
 fs.writeFileSync(path.join(diagnosticRoot,'package.json'),JSON.stringify({name:'ths-compat-probe',private:true,type:'module'}));
 const diagnostic=path.join(diagnosticRoot,'model-probe.mjs');
+fs.copyFileSync(path.join(__dirname,'schedule-api.mjs'),path.join(diagnosticRoot,'schedule-api.mjs'));
 fs.writeFileSync(diagnostic, fs.readFileSync(path.join(__dirname,'desktop-probe.mjs'),'utf8').replace('__DSH_LLM_MODULE__',pathToFileURL(path.join(resources,'app.asar','dsh','node_modules','@deepseek-ai','dsh-llm','lib','index.js')).href));
 fs.appendFileSync(path.join(profile,'cordis.patch.yml'), '\n- insert:\n    - id: ths-compat-probe\n      name: ' + JSON.stringify(diagnostic.replaceAll('\\','/')) + '\n');
 
@@ -103,22 +105,29 @@ globalThis.fetch = (input, init) => {
     child.once('exit', resolve);
     child.on('error', () => { if (child.pid === undefined) resolve(); });
   });
-  const deadline = setTimeout(() => child.kill(), process.argv.includes('--serve') ? 15 * 60_000 : 90_000);
+  // Preserve production request spacing through all refusals and cold restarts.
+  const deadline = setTimeout(() => child.kill(), process.argv.includes('--serve') ? 15 * 60_000 : 210_000);
   let stopPoll;
   let runtimeVersion;
   try {
+    // Desktop 0.3 receives a per-launch secret from its parent over private IPC.
+    let desktopSecret;
     const ready = await new Promise((resolve, reject) => {
       child.on('error', reject);
       child.once('exit', code => reject(new Error(`Desktop host exited (${code}): ${stderr}`)));
       child.on('message', m => {
         if (m.type === 'compat-runtime') runtimeVersion = m.version;
+        if (m.type === 'starting' && runtimeVersion?.startsWith('0.3.')) {
+          desktopSecret = randomBytes(32).toString('base64url');
+          child.send({ type: 'desktop-auth', secret: desktopSecret });
+        }
         if (m.type === 'ready') resolve(m);
         if (m.type === 'fatal') reject(new Error(m.message));
       });
     });
     assert.ok(runtimeVersion, 'The installed runtime reports its version');
-    const auth = await fetch(ready.url, { redirect: 'manual' });
-    const cookie = auth.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+    const cookie = desktopSecret ? 'dsh-desktop-session=' + desktopSecret :
+      (await fetch(ready.url, { redirect: 'manual' })).headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
     const origin = new URL(ready.url).origin;
     const request = (route, value) => fetch(origin + route, {
       ...(value === undefined ? {} : { method: 'POST', body: JSON.stringify(value) }),
@@ -147,7 +156,7 @@ globalThis.fetch = (input, init) => {
       return result.result.value;
     };
     const settingsBefore = (await settingsRpc('describe')).namespaces.find(item => item.ns === 'ths-holdings');
-    assert.deepEqual(settingsBefore.value, { pollMs: 20000, showCard: true });
+    assert.deepEqual(settingsBefore.value, { pollMs: 60000, showCard: true });
     assert.equal(settingsBefore.autoGenerate, false);
     const settingsAfter = await settingsRpc('update', {
       ns: 'ths-holdings', patch: { pollMs: 5000, showCard: false }, expectedRevision: settingsBefore.revision,
@@ -200,6 +209,8 @@ globalThis.fetch = (input, init) => {
     if (scheduling.supported) {
       assert.equal(scheduling.coldSessionRestored,true);
       assert.equal(scheduling.timerDelivered,true);
+      assert.equal(scheduling.skillLoaded,true);
+      assert.equal(scheduling.positionsQueried,true);
       assert.equal(scheduling.reportPersisted,true);
     } else {
       assert(scheduling.missing?.includes('schedule'), JSON.stringify(scheduling));
@@ -208,17 +219,25 @@ globalThis.fetch = (input, init) => {
     const stats = await json('/api/stock-pnl');
     assert.equal(stats.error, '');
     assert.equal(stats.pnl_pct, 2.5);
+    assert.equal(stats.pnl_unavailable, false);
+    assert.equal(stats.index_unavailable, false);
+    assert.ok(stats.scope);
+    assert.equal((await json('/api/stock-pnl/selection')).scope, stats.scope);
     assert.equal(stats.sh_pct, 1);
     assert.equal(lastPnlFundKey, 'compat-two', 'The snapshot uses the credential saved by the host');
     assert(gatewayRefusals >= 10, 'Every read path must recover from the injected refusals');
     rejectAll = true;
     const refused = await json('/api/stock-pnl');
     assert.equal(refused.token_expired, false);
-    assert(refused.error.includes('稍后'));
+    assert.equal(refused.pnl_unavailable, true);
+    assert.equal(refused.index_unavailable, true);
+    assert.equal(refused.scope, stats.scope);
+    assert.doesNotMatch(refused.error, /正在恢复|正在自动更新/);
+    assert(refused.error.includes('刷新'));
     assert(!/403|Nginx|private-upstream-body/.test(refused.error));
     const verifyBlocked = await json('/api/stock-pnl/verify');
     assert.equal(verifyBlocked.reason, 'blocked');
-    assert(!verifyBlocked.hint.includes('重新登录'));
+    assert.equal(verifyBlocked.hint, undefined);
     rejectAll = false;
     assert.equal((await json('/api/stock-pnl')).error, '');
     assert.equal((await request('/api/stock-pnl/cookie', { value: ';;;' })).status, 400);
@@ -242,10 +261,20 @@ globalThis.fetch = (input, init) => {
     await json('/api/ths-compat/components/skill/on');
     assert.equal((await json('/api/ths-compat/model')).tools.length,3);
     fs.writeFileSync(path.join(root,'components-verification.json'),JSON.stringify({twoVisibleComponents:true,localizedNames:true,skillOnlyChat:true,skillOnlySchedule:scheduling.supported,cardOnly:true,neitherReleasesRoutes:true,repeatToggle:true,settingsPreserved:true},null,2));
+    await json('/api/stock-pnl/cookie/forget', {});
+    const loggedOut = await json('/api/stock-pnl');
+    assert.equal(loggedOut.pnl_unavailable, true);
+    assert.equal(loggedOut.index_unavailable, true);
+    assert.equal(loggedOut.scope, '');
+    assert.equal((await json('/api/stock-pnl/selection')).fund_key, '');
+    assert.equal((await json('/api/stock-pnl/verify')).configured, false);
     assert.ok(!stderr.includes('skipping profile bundle "dsh-ths-holdings"'));
-    console.log(JSON.stringify({ host: runtimeVersion, plugin: 'active', components: 2, skillMounted:true, modelTools:3, positionQuery:true, ordinaryChat:true, ordinaryChatCatalog:chat.catalogVisible, slashMenuVisible:true, ordinaryChatWithoutSchedule:!chat.scheduleServicePresent, coldScheduleReport:scheduling.supported, missingScheduleServices:scheduling.missing??[], gatewayRecovery: true, sustainedGatewayFailureSanitized: true, gatewayRefusals, credentialSave: true,
+    console.log(JSON.stringify({ host: runtimeVersion, plugin: 'active', components: 2, skillMounted:true, modelTools:3, positionQuery:true, ordinaryChat:true, ordinaryChatCatalog:chat.catalogVisible, slashMenuVisible:true, ordinaryChatWithoutSchedule:!chat.scheduleServicePresent, coldScheduleReport:scheduling.supported, missingScheduleServices:scheduling.missing??[], logoutCleared:true, quoteAvailability:true, gatewayRecovery: true, sustainedGatewayFailureSanitized: true, gatewayRefusals, credentialSave: true,
       verification: true, portfolios: portfolios.length, snapshot: true, exemptionRequired: false }));
     if (process.argv.includes('--serve')) {
+      // Leave the interactive fixture signed in after testing logout.
+      await json('/api/stock-pnl/cookie', { value: 'userid=compat-test; sid=fixture' });
+      await json('/api/stock-pnl/fund-key', { value: 'compat-two' });
       // A private local handoff for manual UI verification; never print the authenticated URL.
       fs.writeFileSync(path.join(root, 'ready.json'), JSON.stringify({ url: ready.url, origin }), { mode: 0o600 });
       console.log(`UI_READY ${root}`);
@@ -265,4 +294,4 @@ globalThis.fetch = (input, init) => {
     await new Promise(resolve => ledger.close(resolve));
   }
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+main().catch(error => { console.error(error.stack); process.exitCode = 1; });
