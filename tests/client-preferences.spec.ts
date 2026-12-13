@@ -10,8 +10,8 @@ import type { ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/cli
 import type { CardPreferences } from '../src/preferences.ts'
 
 const { act } = TestRenderer
-const sources = new Map(await Promise.all(['Preferences', 'StockPnlCard', 'components'].map(async name => {
-  const url = new URL(`../src/client/${name}.tsx`, import.meta.url)
+const sources = new Map(await Promise.all(['Preferences', 'StockPnlCard', 'components', 'useCardPolling'].map(async name => {
+  const url = new URL(`../src/client/${name}.${name === 'useCardPolling' ? 'ts' : 'tsx'}`, import.meta.url)
   return [name, { url, compiled: ts.transpileModule(await readFile(url, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText }] as const
@@ -63,7 +63,7 @@ function components() {
     const evaluate = runInNewContext(`(function(require, module, exports) { ${compiled}\n})`, sandbox)
     evaluate((id: string) => id.endsWith('.css')
       ? { __esModule: true, default: new Proxy({}, { get: (_target, key) => key }) }
-      : id === './StockPnlCard.tsx' ? load('StockPnlCard') : id === './Preferences.tsx' ? load('Preferences') : require(id), module, module.exports)
+      : id === './useCardPolling.ts' ? load('useCardPolling') : id === './StockPnlCard.tsx' ? load('StockPnlCard') : id === './Preferences.tsx' ? load('Preferences') : require(id), module, module.exports)
     return module.exports
   }
   return { ...load('Preferences'), ...load('components'), timers, pnlRequests: () => pnlRequests, requests: () => requests, fail: () => { failed = true } }
@@ -113,11 +113,13 @@ it('uses accepted polling preferences live, retains a good snapshot, and stops p
   assert.equal(h.requests(), 0)
   await act(async () => form.update({ status: 'ready', value: { pollMs: 60_000, showCard: true } }))
   assert.equal(h.requests(), 1)
-  assert.deepEqual([...h.timers.values()].map(timer => timer.ms), [60_000])
+  assert.equal(h.timers.size, 2, 'one poll timer and one Shanghai midnight expiry')
+  assert([...h.timers.values()].some(timer => timer.ms === 60_000))
   const updated = view.root.findByProps({ className: 'footer' }).children.join('')
   h.fail()
   await act(async () => form.update({ value: { pollMs: 5000, showCard: true } }))
-  assert.deepEqual([...h.timers.values()].map(timer => timer.ms), [5000])
+  assert.equal(h.timers.size, 2)
+  assert([...h.timers.values()].some(timer => timer.ms === 5000))
   assert.equal(view.root.findByProps({ className: 'footer' }).children.join(''), updated)
   assert(JSON.stringify(view.toJSON()).includes('+1.00%'))
   await act(async () => form.update({ value: { pollMs: 5000, showCard: false } }))
@@ -134,7 +136,7 @@ it('uses accepted polling preferences live, retains a good snapshot, and stops p
 
 it('loads the overlay only for its own component and preserves its snapshot when Skill toggles', async t => {
   const h = components()
-  const Store = h.ComponentStore as unknown as new () => { update(state: {card:boolean;skill:boolean;revision:number}):void }
+  const Store = h.ComponentStore as unknown as new () => { update(state: {card:boolean;skill:boolean;revision:number;recovering?:boolean}):void }
   const store = new Store()
   store.update({card:false,skill:true,revision:0})
   const form = new Form()
@@ -145,9 +147,13 @@ it('loads the overlay only for its own component and preserves its snapshot when
   assert.equal(h.requests(),0,'Skill-only mode starts no card requests')
   await act(async()=>store.update({card:true,skill:true,revision:0}))
   assert.equal(h.pnlRequests(),1)
-  assert.equal(h.timers.size,1)
+  assert.equal(h.timers.size,2)
   const footer=view.root.findByProps({className:'footer'}).children.join('')
+  await act(async()=>store.update({card:true,skill:true,revision:0,recovering:true}))
+  assert.match(JSON.stringify(view.toJSON()), /正在恢复登录/)
+  assert.equal(h.pnlRequests(),1,'Progress notifications never restart a query')
   await act(async()=>store.update({card:true,skill:false,revision:0}))
+  assert.doesNotMatch(JSON.stringify(view.toJSON()), /正在恢复登录/)
   assert.equal(h.pnlRequests(),1,'Skill disablement does not restart card polling')
   assert.equal(view.root.findByProps({className:'footer'}).children.join(''),footer)
   await act(async()=>store.update({card:false,skill:true,revision:0}))

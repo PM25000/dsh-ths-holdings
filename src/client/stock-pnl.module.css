@@ -492,3 +492,7 @@
   color: #e0e0e0;
   background: #303238;
 }
+
+.stale {
+  opacity: 0.75;
+}

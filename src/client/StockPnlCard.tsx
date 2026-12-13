@@ -12,29 +12,7 @@ import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import css from './stock-pnl.module.css'
 import type { AcquireStatusView as AcquireStatus, ConnectionView, VerifyView } from '../types.ts'
-import { DEFAULT_POLL_MS } from '../preferences.ts'
-
-/** The `/api/stock-pnl` payload subset the card renders. */
-interface Snapshot {
-  source?: 'mcp'
-  quote_date?: string
-  pnl_pct: number
-  pnl_yk: number
-  sh_pct: number
-  chart_data: readonly { t: number; v: number }[]
-  updated_at: string
-  error: string
-  token_expired: boolean
-  /** P&L acquisition failed; the values are placeholders, not a real zero. */
-  pnl_unavailable?: boolean
-  /** Index acquisition failed; the value is a placeholder, not a real zero. */
-  index_unavailable?: boolean
-  /** Local presentation only: previous successful values retain their original timestamp. */
-  stale?: boolean
-  /** The intraday chart is being re-read after a source switch. */
-  chartLoading?: boolean
-  poll_ms: number
-}
+import { useCardPolling } from './useCardPolling.ts'
 
 interface McpLoginView {
   state: 'idle' | 'authorizing' | 'connected' | 'failed'
@@ -50,6 +28,7 @@ export interface StockPnlInjected {
   settingsOnly?: boolean
   /** Shared Host changes invalidate local selection and data. */
   settingsRevision?: number
+  recovering?: boolean
   /** Persist the Cookie value through the host credential seam. */
   onSaveCookie: (value: string) => Promise<void>
   /** Persist the fund key through the host credential seam. */
@@ -123,63 +102,6 @@ function MiniChart({ data, last }: { data: readonly { t: number; v: number }[]; 
   )
 }
 
-/**
- * Where the last accepted snapshot is cached between page loads.
- *
- * Without this the card has nothing to show for the first poll after a reload:
- * it renders "--" and "等待数据…" even though the previous values were known,
- * and a refresh that takes a few seconds looks like lost data.
- */
-const SNAPSHOT_CACHE_KEY = 'stock-pnl-last-snapshot'
-
-/**
- * The cached snapshot, or `null` when absent or unreadable.
- *
- * Only the display fields are kept; the cache is a rendering hint, never a
- * substitute for a live read, so a malformed entry is dropped rather than
- * trusted.
- */
-function readCachedSnapshot(): Snapshot | null {
-  try {
-    const raw = localStorage.getItem(SNAPSHOT_CACHE_KEY)
-    if (!raw) return null
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    const candidate = parsed as Snapshot
-    if (typeof candidate.pnl_pct !== 'number' || typeof candidate.pnl_yk !== 'number') return null
-    if (typeof candidate.sh_pct !== 'number' || typeof candidate.updated_at !== 'string') return null
-    if (!Array.isArray(candidate.chart_data)) return null
-    return candidate
-  } catch {
-    return null
-  }
-}
-
-/** Persist the display fields of an accepted snapshot; failures are ignored. */
-function writeCachedSnapshot(snapshot: Snapshot): void {
-  try {
-    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
-      pnl_pct: snapshot.pnl_pct,
-      pnl_yk: snapshot.pnl_yk,
-      sh_pct: snapshot.sh_pct,
-      chart_data: snapshot.chart_data,
-      updated_at: snapshot.updated_at,
-      error: '',
-      token_expired: false,
-      source: snapshot.source,
-      ...(snapshot.pnl_unavailable ? { pnl_unavailable: true } : {}),
-      ...(snapshot.index_unavailable ? { index_unavailable: true } : {}),
-    }))
-  } catch {
-    // A full or unavailable store only costs the warm start.
-  }
-}
-
-/** Forget the cache when the account or portfolio changes. */
-function clearCachedSnapshot(): void {
-  try { localStorage.removeItem(SNAPSHOT_CACHE_KEY) } catch { /* nothing to do */ }
-}
-
 /** Where the user last dragged the card, in viewport pixels. */
 const TOP_STORAGE_KEY = 'stock-pnl-top'
 
@@ -212,14 +134,7 @@ function writeSavedTop(value: number | null): void {
 }
 
 /** The floating card, exported for the `shell.overlay` registration. */
-export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly = false, settingsRevision }: StockPnlInjected): ReactNode {
-  // Seed from the last accepted snapshot so a reload shows the previous values
-// while the first poll runs, instead of "--" and "等待数据…". The entry is
-// marked stale so the footer still reports when it was actually captured.
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(() => {
-    const cached = readCachedSnapshot()
-    return cached === null ? null : { ...cached, stale: true }
-  })
+export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly = false, settingsRevision, recovering }: StockPnlInjected): ReactNode {
   const [collapsed, setCollapsed] = useState(false)
   const [editing, setEditing] = useState(settingsOnly)
   const cookieId = useId()
@@ -228,29 +143,8 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
-  const refreshGeneration = useRef(refreshKey)
-  /**
-   * The last snapshot with a real P&L reading, used as the fallback whenever a
-   * later poll cannot produce one.
-   *
-   * A ref rather than an effect-local variable: the poll effect restarts when
-   * its dependencies change, and a local copy was reset to the cache each time
-   * while the component kept rendering the values it already had. Keeping one
-   * source of truth here is what lets the fallback and the rendered values
-   * agree.
-   */
-  const lastGood = useRef<Snapshot | null>(readCachedSnapshot())
-  /**
-   * Set when the host is switching data source, cleared by the poll effect.
-   *
-   * A one-shot flag rather than an increment count: both this effect and the
-   * selection effect bump `refreshKey`, so a count cannot say which caller
-   * caused a given change. A flag is unambiguous — either a source switch asked
-   * for the reset, or an account change did.
-   */
-  const pendingSourceSwitch = useRef(false)
-  const [updating, setUpdating] = useState(false)
-  const updateData = useRef<(() => Promise<void>) | null>(null)
+  const [cacheScope, setCacheScope] = useState('')
+  const { snapshot, updating, updateData, offline } = useCardPolling(refreshKey, pollMs, settingsOnly, cacheScope)
   // Portfolio list and the currently selected fund_key.
   const [portfolios, setPortfolios] = useState<readonly PortfolioInfo[]>([])
   const [portfoliosLoading, setPortfoliosLoading] = useState(false)
@@ -269,18 +163,14 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   const activeSource = connection?.source ?? verify?.source ?? (snapshot || verify ? snapshot?.source ?? 'cookie' : undefined)
   const mcpActive = activeSource === 'mcp'
   const mcpSaved = connection?.mcp_saved ?? verify?.mcp_saved ?? mcpActive
+  const restoring = !mcpActive && recovering
   const activeVerification = verify && (verify.source ?? 'cookie') === activeSource ? verify : null
   const verificationDeferred = activeVerification?.reason === 'blocked' || activeVerification?.reason === 'http'
     || activeVerification?.reason === 'VERIFY_UNAVAILABLE'
     || (mcpActive && activeVerification !== null && !activeVerification.valid && activeVerification.reason !== 'AUTH_REQUIRED')
   const verifyRequest = useRef(0)
   const mounted = useRef(false)
-  /**
-   * The host re-mints the ledger token whenever the gateway refuses the stored
-   * one. While that is in progress the snapshot reports a pending state rather
-   * than an error, so the card shows a neutral status instead of a failure.
-   */
-  const refreshing = activeVerification?.reason === 'blocked'
+  const [confirmForget, setConfirmForget] = useState<ConnectionView['source'] | null>(null)
   // Show the yuan amount (yk) instead of percentage when toggled.
   const [showAmount, setShowAmount] = useState(() => localStorage.getItem('stock-pnl-show-amount') === 'true')
   // Vertical position of the card's top edge, in viewport pixels; `null` keeps
@@ -389,217 +279,37 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     setTop(Math.max(0, Math.min(preferred, limit)))
   }, [editing, settingsOnly, top === null])
 
-  useEffect(() => {
-    if (settingsOnly) return
-    let disposed = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let running = false
-    // A new refresh generation follows an account or portfolio change: never
-    // reuse the old account's values. Switching *source* is different — the
-    // portfolio is unchanged, so the P&L and the quote still describe the same
-    // money and are worth keeping on screen while the new source answers. Only
-    // the intraday chart is source-specific (the official MCP has none), so a
-    // pending flag covers it instead of blanking everything.
-    //
-    // The distinction is a one-shot flag rather than a count of increments:
-    // two independent callers bump `refreshKey` (this effect and the selection
-    // effect), so matching a delta was ambiguous and a coincidental match made
-    // a real portfolio change reuse the previous account's numbers.
-    if (refreshGeneration.current !== refreshKey) {
-      refreshGeneration.current = refreshKey
-      const sourceSwitch = pendingSourceSwitch.current
-      pendingSourceSwitch.current = false
-      if (!sourceSwitch) {
-        lastGood.current = null
-        setSnapshot(null)
-        // The cached values belong to the previous account or portfolio, so they
-        // must not be shown as if they were the new selection's.
-        clearCachedSnapshot()
-      } else if (lastGood.current !== null) {
-        setSnapshot({ ...lastGood.current, stale: true, chartLoading: true })
-      }
-    }
-    /**
-     * The poll currently in flight, or `undefined` when idle.
-     *
-     * Assigned by `startTick` and cleared in its `finally`, so a manual update
-     * can wait for the poll that is actually running rather than a stale one.
-     */
-    let inFlight: Promise<void> | undefined
-    /** Whether a manual click is already waiting to run its trailing request. */
-    let manualQueued = false
-    /** Begin a poll unless one is already running; returns the active promise. */
-    const startTick = (): Promise<void> => {
-      // A poll that ends without scheduling the next one stops the card for
-      // good: the timer chain is the only thing that restarts it. Re-arming
-      // here as well means the schedule survives any path that forgets, and the
-      // guard keeps it from running twice.
-      if (disposed || running) return inFlight ?? Promise.resolve()
-      running = true
-      const done = performTick().finally(() => {
-        running = false
-        inFlight = undefined
-        // `performTick` normally arms the next tick; this covers the paths that
-        // cannot (a disposal mid-flight leaves the work to the new effect).
-        if (!disposed && timer === undefined) timer = setTimeout(() => { void startTick() }, pollMs ?? DEFAULT_POLL_MS)
-      })
-      inFlight = done
-      return done
-    }
-    const performTick = async (): Promise<void> => {
-      if (timer !== undefined) clearTimeout(timer)
-      setUpdating(true)
-      let interval = pollMs ?? DEFAULT_POLL_MS
-      try {
-        const response = await fetch('/api/stock-pnl', { cache: 'no-store' })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const next = (await response.json()) as Snapshot
-        if (disposed) return
-        interval = pollMs ?? (Number.isFinite(next.poll_ms) && next.poll_ms > 0 ? next.poll_ms : DEFAULT_POLL_MS)
-        if (next.source === 'mcp') {
-          lastGood.current = null
-          setSnapshot(next)
-        } else if (next.error === '') {
-          // The quote can fail on its own (its request is separate from the
-          // P&L one). Keep the fresh P&L but carry the *previous index value*
-          // forward, so a partial snapshot is neither discarded nor presented
-          // as fully fresh.
-          //
-          // The carried snapshot must drop `index_unavailable` unless there was
-          // genuinely no earlier index to reuse. Copying the flag wholesale made
-          // it sticky: once a failure landed while `lastGood` was still null,
-          // every later snapshot inherited `true` and the quote stayed "--"
-          // forever even after it started working again.
-          const previous = lastGood.current
-          // Carry the previous quote and timestamp forward only when there is a
-          // usable quote to carry and the fresh response genuinely lacks one.
-          // The carried fields are listed explicitly rather than spreading
-          // `previous` wholesale: that spread also kept its `updated_at`, which
-          // made a recovering poll look older than it was.
-          const carryIndex = next.index_unavailable && previous !== null
-          const withIndex: Snapshot = carryIndex
-            ? {
-                ...next,
-                sh_pct: previous!.sh_pct,
-                updated_at: previous!.updated_at,
-                stale: true,
-                // The quote shown is the carried one, so it is available: the
-                // flag describes `next`, which had none. Keeping it set here
-                // made the card display "--" beside a perfectly good carried
-                // value, and storing that snapshot then poisoned the fallback
-                // for every later poll.
-                index_unavailable: previous!.index_unavailable,
-              }
-            : next
-          // Only a real P&L reading becomes the fallback. The branch above is
-          // taken when the response carries no error, which also covers a body
-          // whose P&L was missing or malformed; storing that would make every
-          // later fallback show the placeholder zero as if it were today's
-          // result.
-          if (!withIndex.pnl_unavailable) lastGood.current = withIndex
-          setSnapshot(withIndex)
-          // Remember the accepted values so the next page load can show them
-          // immediately instead of an empty card.
-          writeCachedSnapshot(withIndex)
-        } else {
-          // The gateway answered, but with an error or a refusal. Offer the
-          // status and keep whatever values are already on screen: the failure
-          // says nothing about data that was fetched successfully earlier, so
-          // it must not mark those values unavailable. Clearing them to zero is
-          // the coupling that blanked the card whenever a refresh began.
-          const shown = lastGood.current
-          setSnapshot(previous => {
-            const base = shown ?? (previous !== null && previous.error === '' ? previous : null)
-            return base
-              // A response arrives here even when it reports a problem, so the
-              // chart placeholder is no longer waiting on the new source.
-              ? { ...base, stale: true, chartLoading: false, error: next.error || '指数暂未更新，显示上次数据', token_expired: next.token_expired, poll_ms: next.poll_ms }
-              // Nothing was ever fetched: report the status with no values, and
-              // let the availability flags come from the response alone.
-              : { ...next, pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [] }
-          })
-        }
-      } catch {
-        if (disposed) return
-        // A dropped connection is a status, not a reason to distrust the values
-        // already on screen; only a card with nothing shown stays empty.
-        const shown = lastGood.current
-        if (shown) setSnapshot({ ...shown, stale: true, error: '暂时无法更新，显示上次数据' })
-      } finally {
-        if (!disposed) {
-          setUpdating(false)
-          timer = setTimeout(() => { void startTick() }, interval)
-        }
-      }
-    }
-    // Manual updates run the same poll as the background timer, so they share
-    // its snapshot bookkeeping and request guard.
-    //
-    // Two things must hold. A click during an in-flight poll has to produce a
-    // *new* request rather than being dropped, and the wait has to observe the
-    // poll that is actually running. Awaiting `startTick`'s own return value
-    // satisfies both: by the time it resolves, the guard is released and the
-    // call below issues a fresh request.
-    const manualUpdate = async (): Promise<void> => {
-      if (disposed) return
-      // A click while a poll is running must still end in a fresh request, but
-      // repeated clicks must not each queue one: a burst of queued polls is
-      // exactly what the guard exists to prevent. Coalescing into a single
-      // trailing request gives both — the click is honoured, and it is honoured
-      // once.
-      if (manualQueued) return
-      manualQueued = true
-      try {
-        // Wait out whatever is running; a failed poll must not block the retry.
-        while (inFlight) await inFlight.catch(() => {})
-        if (disposed) return
-        await startTick()
-      } finally {
-        manualQueued = false
-      }
-    }
-    updateData.current = manualUpdate
-    void startTick()
-    return () => {
-      disposed = true
-      if (updateData.current === manualUpdate) updateData.current = null
-      if (timer !== undefined) clearTimeout(timer)
-    }
-  }, [refreshKey, pollMs, settingsOnly])
-
-  /**
-   * The portfolio the currently displayed values belong to.
-   *
-   * `settingsRevision` is the *whole component state's* version, and a token
-   * refresh bumps it because the host stores the new credential through the
-   * same path that announces any other change. Treating every bump as "the
-   * account changed" therefore wiped the card — values, fallback and cache —
-   * about every two snapshots, which is exactly the blank the user saw while a
-   * refresh ran. Only a genuinely different portfolio should do that.
-   */
-  const shownFundKey = useRef<string | null>(null)
-
+  const selectionIdentity = useRef<string | null>(null)
   useEffect(() => {
     if (settingsRevision === undefined) return
     let disposed = false
     const controller = new AbortController()
     void fetch('/api/stock-pnl/selection', { cache: 'no-store', signal: controller.signal }).then(async response => {
-      if (!response.ok) return
-      const selected = await response.json() as { fund_key: string } & Partial<ConnectionView>
+      if (!response.ok) throw new Error()
+      const selected = await response.json() as { fund_key: string; identity?: string; scope?: string } & Partial<ConnectionView>
       if (disposed) return
       if (selected.source) setConnection({ source: selected.source, mcp_saved: selected.mcp_saved === true })
       setPortfolioFundKey(selected.fund_key)
       if (selected.fund_key) localStorage.setItem('stock-pnl-fund-key', selected.fund_key)
       else localStorage.removeItem('stock-pnl-fund-key')
-      setPortfolioRefreshKey(key => key + 1)
-      // Re-poll only when the selection really moved to another portfolio.
-      // Tracking the shown key here (rather than reacting to the revision)
-      // keeps a credential refresh from being mistaken for a portfolio switch.
-      if (shownFundKey.current !== null && shownFundKey.current !== selected.fund_key) {
+      const identity = JSON.stringify([selected.source, selected.identity, selected.fund_key])
+      if (selectionIdentity.current !== null && selectionIdentity.current !== identity) {
+        ++verifyRequest.current
+        setConfirmForget(null)
+        setPortfolioRefreshKey(key => key + 1)
+        setPortfolios([])
+        setVerify(null)
         setRefreshKey(key => key + 1)
       }
-      shownFundKey.current = selected.fund_key
-    }).catch(() => {})
+      selectionIdentity.current = identity
+      setCacheScope(selected.scope ?? '')
+    }).catch(() => {
+      if (disposed) return
+      setCacheScope('')
+      setPortfolios([])
+      setPortfolioFundKey('')
+      setRefreshKey(key => key + 1)
+    })
     return () => { disposed = true; controller.abort() }
   }, [settingsRevision])
 
@@ -650,27 +360,53 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     const generation = acquireGeneration.current
     try {
       const resp = await fetch('/api/stock-pnl/verify')
-      if (!resp.ok) return
+      if (!resp.ok) throw new Error()
       const view = (await resp.json()) as VerifyView
       // Both the request order and Cookie lifecycle must still match after reading the body.
       if (!mounted.current || request !== verifyRequest.current || generation !== acquireGeneration.current) return
       setVerify(view)
       if (view.source) setConnection({ source: view.source, mcp_saved: view.mcp_saved ?? view.source === 'mcp' })
-    } catch { /* keep the last accepted result until a current request succeeds */ }
+    } catch {
+      if (mounted.current && request === verifyRequest.current && generation === acquireGeneration.current) {
+        setVerify({ configured: false, valid: false, source: activeSource, reason: 'VERIFY_UNAVAILABLE', error: '暂时无法验证账本连接，请重试' })
+      }
+    }
   }
 
   function refreshConnection(source: ConnectionView['source']): void {
     ++verifyRequest.current
     setVerify(null)
     setConnection({ source, mcp_saved: true })
+    setSaved(false)
     setPortfolios([])
     setPortfoliosError(null)
     setPortfolioRefreshKey(key => key + 1)
-    // The portfolio is unchanged, so the card keeps its values and only the
-    // chart is re-read. The flag tells the poll effect this is a source switch
-    // rather than an account change.
-    pendingSourceSwitch.current = true
+    setPortfolioFundKey('')
+    setCacheScope('')
+    setConfirmForget(null)
     setRefreshKey(key => key + 1)
+  }
+
+  async function forget(source: ConnectionView['source']): Promise<void> {
+    if (mcpBusy || saving || acquiring || pendingSave) return
+    setMcpBusy(true)
+    setSaveError(null)
+    try {
+      const response = await fetch('/api/stock-pnl/' + source + '/forget', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      })
+      if (!response.ok) throw new Error()
+      ++acquireGeneration.current
+      setSaved(false)
+      setDraft('')
+      setAcq(null)
+      setMcpLogin({ state: 'idle' })
+      localStorage.removeItem('stock-pnl-fund-key')
+      refreshConnection('cookie')
+      setConnection({ source: 'cookie', mcp_saved: source === 'cookie' && mcpSaved })
+    } catch {
+      setSaveError('清除失败，请检查凭据存储权限和环境变量')
+    } finally { setMcpBusy(false); setConfirmForget(null) }
   }
 
   async function changeMcpLogin(action: 'start' | 'cancel' | 'disconnect'): Promise<void> {
@@ -710,13 +446,14 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   // Every accepted saved state completes the flow, including panel refresh and error recovery.
   // Keep side effects outside state updaters, which React may evaluate more than once.
   useEffect(() => {
-    if (acq?.state !== 'saved' || completedAcquire.current) return
+    if (mcpActive || acq?.state !== 'saved' || completedAcquire.current) return
     completedAcquire.current = true
     // The Cookie changed — clear the stored fund_key so the next portfolio
     // load auto-selects the first account of the fresh session.
     setSaved(true)
     setDraft('')
     localStorage.removeItem('stock-pnl-fund-key')
+    setPortfolios([])
     setPortfolioFundKey('')
     setPortfolioRefreshKey(k => k + 1)
     setRefreshKey(k => k + 1)
@@ -802,15 +539,12 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     setSaved(false)
     try {
       const cookieValue = draft.replace(/\s+/g, '')
-      if (cookieValue.length > 0) await onSaveCookie(cookieValue)
-      if (mcpActive) {
-        setSaved(true)
-        setDraft('')
-        return
-      }
+      if (mcpActive || !cookieValue.length) return
+      await onSaveCookie(cookieValue)
       // Cookie changed — clear stored fund_key so the next portfolio load
       // auto-selects the first account of the fresh session.
       localStorage.removeItem('stock-pnl-fund-key')
+      setPortfolios([])
       setPortfolioFundKey('')
       setPortfolioRefreshKey(k => k + 1)
       setSaved(true)
@@ -834,13 +568,14 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
       <div className={css.sourcePanel}>
         <div className={css.settingsHeader}>
           <span className={css.sourceTitle}>{mcpActive ? '当前数据源：官方 MCP' : activeSource === 'cookie' ? '当前数据源：Cookie' : '账本数据源'}</span>
-          {activeVerification !== null && (
+          {restoring && <span className={css.badge} role="status">正在恢复登录…</span>}
+          {!restoring && activeVerification !== null && (
             <span
               className={clsx(css.badge, verificationDeferred || !activeVerification.configured ? css.badgeMuted : activeVerification.valid ? css.badgeOk : css.badgeBad)}
               role="status"
               title={activeVerification.error}
             >
-              {verificationDeferred ? '刷新中' : !activeVerification.configured ? '未配置' : activeVerification.valid ? '已连接' : mcpActive ? '需重新授权' : 'Cookie 无效'}
+              {verificationDeferred ? '暂时无法验证' : !activeVerification.configured ? '未配置' : activeVerification.valid ? '已连接' : mcpActive ? '需重新授权' : 'Cookie 无效'}
             </span>
           )}
         </div>
@@ -859,10 +594,18 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
             <button type="button" className={css.ghostBtn} disabled={mcpBusy} onClick={() => { void changeMcpLogin('disconnect') }} title="切回 Cookie 后仍保留官方 MCP 授权">切回 Cookie</button>
           )}
         </div>
+        {activeSource && (mcpActive || activeVerification?.configured) && (
+          <div className={css.acqRow}>
+            {confirmForget === activeSource ? <>
+              <span className={css.acqTip}>清除本机保存的{mcpActive ? ' MCP 授权' : ' Cookie'}和对应账本选择？</span>
+              <button type="button" className={css.ghostBtn} disabled={mcpBusy} onClick={() => { void forget(activeSource) }}>确认清除</button>
+              <button type="button" className={css.ghostBtn} onClick={() => setConfirmForget(null)}>取消清除</button>
+            </> : <button type="button" className={css.ghostBtn} disabled={mcpBusy || acquiring || saving || pendingSave || acqBusy}
+              onClick={() => setConfirmForget(activeSource)}>{mcpActive ? '清除本机 MCP 授权' : '退出并清除 Cookie'}</button>}
+          </div>
+        )}
         {mcpLogin.error && <div className={css.error} role="status">{mcpLogin.error}</div>}
-        {/* A blocked verdict is already being handled by the host's silent
-            refresh, so it shows as a neutral status instead of an error. */}
-        {activeVerification && !activeVerification.valid && activeVerification.error
+        {!restoring && activeVerification && !activeVerification.valid && activeVerification.error
           && (verificationDeferred
             ? <div className={css.acqTip} role="status">{activeVerification.error}</div>
             : <div className={css.error}>{activeVerification.error}</div>)}
@@ -897,6 +640,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
           </div>
         )}
 
+        <div className={css.acqTip}>连续请求受限时可能在后台启动浏览器尝试恢复。登录过期请重新登录。</div>
         {acq?.warning && <div className={css.error} role="status">{acq.warning}</div>}
         {acq?.cleanup_pending && (
           <button type="button" className={css.ghostBtn} onClick={() => { void cancelAcquire() }}>重试清理</button>
@@ -933,7 +677,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
             usable reads as "broken", and it also takes away the user's ability
             to switch while the re-read runs — the values on screen are still
             the last good ones. */}
-        {portfoliosLoading && <span className={css.settingsStatus} role="status">刷新中</span>}
+        {portfoliosLoading && <span className={css.settingsStatus} role="status">正在更新账本列表…</span>}
         <button
           type="button"
           className={css.refreshBtn}
@@ -989,7 +733,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         显示金额（¥）
       </label>}
       <div className={css.settingsActions}>
-        {!settingsOnly && <button type="button" className={css.cancelBtn} onClick={() => { setDraft(''); setEditing(false) }} disabled={saving}>关闭设置</button>}
+        {!settingsOnly && <button type="button" className={css.cancelBtn} onClick={() => { setDraft(''); setEditing(false); setConfirmForget(null) }} disabled={saving}>关闭设置</button>}
         {!settingsOnly && <button
           type="button"
           className={css.ghostBtn}
@@ -1013,7 +757,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     return (
       <button
         type="button"
-        className={clsx(css.card, css.collapsed, colorClass(pnlSign) === 'up' && css.up, colorClass(pnlSign) === 'down' && css.down)}
+        className={clsx(css.card, css.collapsed, snapshot?.pnlStale && css.stale, colorClass(pnlSign) === 'up' && css.up, colorClass(pnlSign) === 'down' && css.down)}
         ref={node => { cardRef.current = node }}
         style={cardStyle}
         onClick={() => {
@@ -1025,9 +769,9 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         aria-label="展开今日盈亏"
-        title={snapshot?.stale ? '显示上次数据，请展开查看更新时间' : '点击展开'}
+        title={snapshot?.pnlStale ? '显示上次数据，请展开查看更新时间' : '点击展开'}
       >
-        <span className={css.pillLabel}>今日盈亏</span>
+        <span className={css.pillLabel}>今日盈亏{snapshot?.pnlStale ? ' · 上次' : ''}</span>
         <span className={clsx(css.pillValue, css.pnlValue)}><PnlValue pct={pnl} yk={yk} showAmount={showAmount} blank={pnlUnavailable} /></span>
       </button>
     )
@@ -1055,12 +799,12 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
           title="点击收起"
         >
           <span className={css.headerLabel}><span className={css.collapseHint}>▾</span>今日盈亏</span>
-          <span className={clsx(css.value, css.pnlValue, colorClass(pnlSign) === 'up' && css.up, colorClass(pnlSign) === 'down' && css.down)}><PnlValue pct={pnl} yk={yk} showAmount={showAmount} blank={pnlUnavailable} /></span>
+          <span className={clsx(css.value, css.pnlValue, snapshot?.pnlStale && css.stale, colorClass(pnlSign) === 'up' && css.up, colorClass(pnlSign) === 'down' && css.down)}><PnlValue pct={pnl} yk={yk} showAmount={showAmount} blank={pnlUnavailable} /></span>
         </button>
         <button
           type="button"
           className={css.settingsBtn}
-          onClick={() => { setEditing(value => !value); setSaved(false); setSaveError(null) }}
+          onClick={() => { setEditing(value => !value); setConfirmForget(null); setSaved(false); setSaveError(null) }}
           aria-label="盈亏卡片设置"
           aria-expanded={editing}
         >
@@ -1068,40 +812,21 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         </button>
       </div>
 
-      {/* A dropped connection still shows the last chart rather than replacing
-          it with a message: the values remain the best available reading, and
-          the footer already reports the update time. A source switch is the one
-          case that says so instead, because the chart is the field that source
-          changes. */}
-      {unavailable
-        ? null
-        : snapshot?.chartLoading === true
-          ? <div className={css.chartPending}>分时获取中…</div>
-          : <MiniChart data={snapshot?.chart_data ?? []} last={pnl} />}
+      {!unavailable && <MiniChart data={snapshot?.chart_data ?? []} last={pnl} />}
       <div className={css.row}>
-        <span className={css.label}>上证指数</span>
-        <span className={clsx(css.value, css.small, colorClass(sh) === 'up' && css.up, colorClass(sh) === 'down' && css.down)}>{indexUnavailable ? '--' : signed(sh)}</span>
+        <span className={css.label}>上证指数{snapshot?.indexStale && <small className={css.stale}> · 上次 {formatTime(snapshot.indexTime)}</small>}</span>
+        <span className={clsx(css.value, css.small, snapshot?.indexStale && css.stale, colorClass(sh) === 'up' && css.up, colorClass(sh) === 'down' && css.down)}>{indexUnavailable ? '--' : signed(sh)}</span>
       </div>
-      {snapshot !== null && snapshot.token_expired && <div className={css.alert}>{snapshot.source === 'mcp' ? '请在设置中检查同花顺 MCP 授权' : 'Token 已过期，请更新 Cookie'}</div>}
-      {/* A refresh in progress is a neutral status, not a failure the user
-          must act on: the host re-mints the token and the next poll recovers.
-          The element is always rendered so its height is reserved — appearing
-          and disappearing with every poll changed the card's height and made
-          the on-screen clamp step a dragged card up and back down. */}
-      {snapshot !== null && (
-        <div
-          className={snapshot.error === '' ? css.statusLine : refreshing ? css.statusLine : css.error}
-          role={snapshot.error === '' ? undefined : 'status'}
-        >
-          {snapshot.error}
-        </div>
-      )}
+      {!restoring && snapshot !== null && snapshot.token_expired && <div className={css.alert}>{snapshot.source === 'mcp' ? '请在设置中检查同花顺 MCP 授权' : 'Token 已过期，请更新 Cookie'}</div>}
+      {snapshot !== null && <div className={snapshot.error ? css.error : css.statusLine} role="status">
+        {restoring ? '正在恢复登录…' : snapshot.error}{snapshot.pnlStale && (snapshot.error || restoring ? ' · 显示上次盈亏' : '显示上次盈亏')}
+      </div>}
       {snapshot?.source === 'mcp' && (
         <div className={css.footer} title={snapshot.updated_at ? `查询于 ${formatTime(snapshot.updated_at)}` : undefined}>
-          {snapshot.quote_date && `${snapshot.quote_date} 日度数据 · `}官方 MCP 暂无分时图
+          {snapshot.pnlStale && '上次 · '}{snapshot.quote_date && `${snapshot.quote_date} 日度数据 · `}官方 MCP 暂无分时图
         </div>
       )}
-      {snapshot?.source !== 'mcp' && <div className={css.footer}>{snapshot === null ? '等待数据...' : `更新于 ${formatTime(snapshot.updated_at)}`}</div>}
+      {snapshot?.source !== 'mcp' && <div className={css.footer}>{snapshot === null ? (offline ? '暂时无法连接，请稍后重试' : '等待数据...') : pnlUnavailable ? '盈亏暂无数据' : `更新于 ${formatTime(snapshot.updated_at)}`}</div>}
     </div>
   )
 }

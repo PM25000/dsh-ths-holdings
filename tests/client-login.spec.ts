@@ -14,6 +14,9 @@ const sourceUrl = new URL('../src/client/StockPnlCard.tsx', import.meta.url)
 const compiled = ts.transpileModule(await readFile(sourceUrl, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
 }).outputText
+const polling = ts.transpileModule(await readFile(new URL('./useCardPolling.ts', sourceUrl), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
 const require = createRequire(sourceUrl)
 
 function deferred<T>() {
@@ -32,6 +35,8 @@ async function card(t: TestContext, options: {
   pnlUnavailable?: boolean
   /** Pre-seed the persisted snapshot so the card starts warm, as after a reload. */
   cachedSnapshot?: unknown
+  scope?: string
+  clock?: () => number
   /**
    * A `localStorage` backing map to reuse across mounts.
    *
@@ -77,23 +82,21 @@ async function card(t: TestContext, options: {
         break
       case '/api/stock-pnl/acquire/status': value = statuses.shift() ?? host.status; break
       case '/api/stock-pnl/acquire/cancel': host.status = { state: 'idle' }; value = host.status; break
+      case '/api/stock-pnl/cookie/forget':
+      case '/api/stock-pnl/mcp/forget': value = { state: 'idle' }; break
       case '/api/stock-pnl/mcp/start': value = host.mcp === 'connected' ? { state: 'connected' } : { state: 'authorizing', url: 'https://tzzb.10jqka.com.cn/oauth2/authorize' }; break
       case '/api/stock-pnl/mcp/status': value = { state: host.mcp }; break
       case '/api/stock-pnl/mcp/disconnect': host.mcp = 'idle'; value = { state: 'idle' }; break
       case '/api/stock-pnl/mcp/cancel': value = { state: 'idle' }; break
       case '/api/stock-pnl/verify': value = verifications.shift() ?? { configured: true, valid: host.valid ?? host.status.state === 'saved' }; break
-      case '/api/stock-pnl/selection': value = selections.shift() ?? {fund_key:host.fund}; break
+      case '/api/stock-pnl/selection': value = selections.shift() ?? {fund_key:host.fund, scope: options.scope ?? 'one'}; break
       case '/api/stock-pnl/portfolios':
         if (host.portfoliosUnavailable) return { ok: false, json: async () => ({ error: 'fixture' }) }
         value = (options.portfolios ?? [host.fund]).map(fund_key => ({ fund_key, manualname: fund_key, brokername: 'test' })); break
       case '/api/stock-pnl':
         if (host.snapshotOffline) throw new Error('offline')
-        // The host reports a failure as zeroed values *and* the matching
-        // availability flag, never one without the other. Deriving the flags
-        // from the error keeps this stub faithful to that contract; otherwise a
-        // case would assert behaviour the real server never produces.
         value = snapshots.shift() ?? {
-          pnl_pct: host.snapshotPct, pnl_yk: host.snapshotYk, sh_pct: host.shPct, chart_data: [],
+          scope: options.scope ?? 'one', pnl_pct: host.snapshotPct, pnl_yk: host.snapshotYk, sh_pct: host.shPct, chart_data: [],
           updated_at: host.snapshotTime, error: host.snapshotError, token_expired: false, poll_ms: 20_000,
           pnl_unavailable: host.pnlUnavailable || host.snapshotError !== '',
           index_unavailable: host.indexUnavailable || host.snapshotError !== '',
@@ -105,8 +108,15 @@ async function card(t: TestContext, options: {
     return { ok: true, json: async () => value }
   }
   const module = { exports: {} as { StockPnlCard: React.ComponentType } }
-  const evaluate = runInNewContext(`(function(require, module, exports) { ${compiled}\n})`, {
+  const evaluate = runInNewContext(`(function(require, module, exports) {
+    const hooks = {}
+    ;(function(require, exports) { ${polling} })(require, hooks)
+    ;(function(require) { ${compiled} })(id => id === './useCardPolling.ts' ? hooks : require(id))\n})`, {
     fetch, AbortController,
+    Date: options.clock ? class extends Date {
+      constructor(iso?: string) { super(iso ?? options.clock!()) }
+      static now() { return options.clock!() }
+    } : Date,
     localStorage: {
       getItem: (key: string) => stored.get(key) ?? null,
       setItem: (key: string, value: string) => stored.set(key, value),
@@ -319,11 +329,7 @@ describe('login completion in the settings card', () => {
     assert.ok(h.calls.filter(url => url.endsWith('/portfolios')).length >= 2)
   })
 
-  it('keeps the P&L and quote while switching back from MCP', async t => {
-    // Switching source keeps the same portfolio, so the P&L and the quote still
-    // describe the same money. Wiping them made the card blank for the length
-    // of the new source's first request; only the intraday chart is
-    // source-specific, so only that reports a pending read.
+  it('clears unconfirmed values when switching back from MCP', async t => {
     const h = await card(t, { pct: 2.5, yk: 100, showAmount: true, portfolios: ['a'] })
     h.verifications.push(Promise.resolve({ configured: true, valid: true, source: 'mcp', mcp_saved: true }))
     await h.toggle()
@@ -334,10 +340,9 @@ describe('login completion in the settings card', () => {
     h.snapshots.push(pending.promise)
     await h.click('切回 Cookie')
 
-    assert.deepEqual(h.pnlParts(), ['¥+100.00', '(+2.50%)'], 'the values survive the switch')
-    assert(h.text().includes('分时获取中'), 'the chart alone reports a pending read')
-    assert(!h.text().includes('等待数据'))
-
+    assert.deepEqual(h.pnlParts(), ['--'])
+    assert(!h.text().includes('¥+100.00'))
+    assert(h.text().includes('等待数据'))
     pending.resolve({
       pnl_pct: 3.5, pnl_yk: 140, sh_pct: 0.5, chart_data: [{ t: 1, v: 1 }],
       updated_at: '2026-09-23T03:00:00Z', error: '', token_expired: false, poll_ms: 20_000,
@@ -371,7 +376,7 @@ describe('login completion in the settings card', () => {
     h.verifications.push(Promise.resolve({ configured: true, valid: false, source: 'mcp', reason: 'TIMEOUT', mcp_saved: true }))
     await h.toggle()
     assert.match(h.text(), /当前数据源：官方 MCP/)
-    assert.match(h.text(), /刷新中/)
+    assert.match(h.text(), /暂时无法验证/)
     assert.doesNotMatch(h.text(), /需重新授权|Cookie 无效/)
   })
 
@@ -443,7 +448,7 @@ describe('login completion in the settings card', () => {
     h.host.fund = 'first-fund'
     await h.tick()
     assert.match(h.text(), /已自动获取并保存 Cookie/)
-    assert.match(h.text(), /刷新中/)
+    assert.match(h.text(), /暂时无法验证/)
     await h.click('重新自动获取 Cookie')
     assert.match(h.text(), /正在登录/)
     h.host.status = { state: 'saved' }
@@ -689,7 +694,8 @@ describe('previous successful card values during temporary failure', () => {
     assert.deepEqual(h.pnlParts(), before); assert.equal(h.footer(), updated); assert(!h.text().includes('403'))
     await h.collapse(); assert.deepEqual(h.pnlParts(), before); await h.expand()
     h.host.snapshotError = ''; h.host.indexUnavailable = true; await h.poll()
-    assert.deepEqual(h.pnlParts(), before); assert.equal(h.footer(), updated)
+    assert.deepEqual(h.pnlParts(), before); assert.notEqual(h.footer(), updated)
+    assert.match(h.text(), /上次/)
     h.host.indexUnavailable = false; await h.poll()
     assert.notEqual(h.footer(), updated); assert(!h.text().includes('数据暂时无法获取'))
   })
@@ -826,7 +832,7 @@ describe('previous successful card values during temporary failure', () => {
     const h = await card(t)
     h.verifications.push(Promise.resolve({ configured: true, valid: false, reason: 'blocked', error: '暂时无法验证登录状态，请稍后重试' }))
     await h.toggle()
-    assert(h.text().includes('刷新中')); assert(!h.text().includes('Cookie 无效'))
+    assert(h.text().includes('暂时无法验证')); assert(!h.text().includes('Cookie 无效'))
   })
 })
 
@@ -907,4 +913,98 @@ describe('shared login settings', () => {
     assert.equal(ui.calls.filter(path=>path==='/api/stock-pnl').length,0,'Login saves never start card polling in settings-only mode')
     assert(ui.text().includes('选择账本'))
   })
+})
+
+describe('scope and independent quote recovery', () => {
+  it('does not render legacy zeros on an error, including the collapsed card', async t => {
+    const ui = await card(t, { offline: true })
+    ui.host.snapshotOffline = false
+    ui.snapshots.push(Promise.resolve({ error: '未配置', pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [] }))
+    await ui.poll()
+    assert.deepEqual(ui.pnlParts(), ['--'])
+    assert.equal(ui.indexText(), '--')
+    await ui.collapse()
+    assert.deepEqual(ui.pnlParts(), ['--'])
+  })
+  it('uses the real successful half of collectStats when the other half fails', async t => {
+    const { collectStats } = await import('../src/fetch.ts')
+    for (const failPnl of [true, false]) {
+      const ui = await card(t, { offline: true })
+      ui.host.snapshotOffline = false
+      const data = await collectStats({ user_id: 'test', fund_key: 'book', cookie: 'userid=test', cookieEnv: 'test',
+        pnlUrl: 'https://fixture/pnl', indexUrl: 'https://fixture/index', spacingMs: 0,
+        fetchImpl: async url => {
+          const pnl = url.endsWith('/pnl')
+          if (failPnl === pnl) return new Response(null, { status: pnl ? 500 : 401 })
+          return Response.json({ error_code: 0, ex_data: pnl ? { data: [{ time: 1, zf: 2.4, yk: 240 }] }
+            : [{ zqdm: '1A0001', xianjia: 101, zuoshou: 100 }] })
+        } })
+      ui.snapshots.push(Promise.resolve(data))
+      await ui.poll()
+      assert.equal(ui.indexText(), failPnl ? '+1.00%' : '--')
+      assert.deepEqual(ui.pnlParts(), [failPnl ? '--' : '+2.40%'])
+    }
+  })
+  it('restores only a confirmed matching book from today', async t => {
+    const first = await card(t, { pct: 4.2, settingsRevision: 0 })
+    const reload = (scope: string, storage = new Map(first.stored)) => card(t, { offline: true, settingsRevision: 0, scope, storage })
+    const same = await reload('one')
+    assert.deepEqual(same.pnlParts(), ['+4.20%'])
+    await same.collapse()
+    assert.match(same.text(), /上次/)
+    assert.deepEqual((await reload('two')).pnlParts(), ['--'])
+    assert.deepEqual((await reload('')).pnlParts(), ['--'])
+    const storage = new Map(first.stored)
+    const key = 'stock-pnl-last-snapshot'
+    storage.set(key, JSON.stringify({ ...JSON.parse(storage.get(key)!), day: '2000-01-01' }))
+    assert.deepEqual((await reload('one', storage)).pnlParts(), ['--'])
+  })
+  it('keeps MCP values and date during errors and network outages', async t => {
+    const ui = await card(t)
+    const data = { source: 'mcp', scope: 'book', quote_date: '2026-12-10', updated_at: '2026-12-10T08:20:00Z',
+      pnl_pct: -1.12, pnl_yk: -200, sh_pct: 1, chart_data: [], error: '' }
+    ui.snapshots.push(Promise.resolve(data))
+    await ui.poll()
+    ui.host.snapshotOffline = true
+    await ui.poll()
+    assert.match(ui.text(), /暂时无法更新/)
+    ui.host.snapshotOffline = false
+    ui.snapshots.push(Promise.resolve({ ...data, quote_date: undefined, pnl_pct: 0, pnl_yk: 0, error: '暂无今日数据' }))
+    await ui.poll()
+    assert.deepEqual(ui.pnlParts(), ['-1.12%'])
+    assert.match(ui.footer(), /上次.*2026-12-10/)
+  })
+  it('invalidates the card when the source or account alone changes', async t => {
+    const ui = await card(t, { settingsRevision: 0, pct: 2.2 })
+    ui.host.snapshotOffline = true
+    ui.selections.push(Promise.resolve({ fund_key: 'old-fund', source: 'mcp', identity: 'new' }))
+    await ui.revision(1)
+    assert.deepEqual(ui.pnlParts(), ['--'])
+    assert.equal(ui.calls.filter(x => x === '/api/stock-pnl').length, 2)
+  })
+  it('requires confirmation before clearing either local login', async t => {
+    for (const source of ['cookie', 'mcp'] as const) {
+      const ui = await card(t)
+      ui.verifications.push(Promise.resolve({ configured: true, valid: true, source }))
+      await ui.toggle()
+      const label = source === 'mcp' ? '清除本机 MCP 授权' : '退出并清除 Cookie'
+      await ui.click(label)
+      await ui.click('取消清除')
+      assert(!ui.calls.some(url => url.endsWith('/forget')))
+      await ui.click(label)
+      await ui.click('确认清除')
+      assert(ui.calls.includes('/api/stock-pnl/' + source + '/forget'))
+    }
+  })
+})
+
+it('expires an open card at Shanghai midnight even when the next poll fails', async t => {
+  let time = Date.parse('2026-12-10T15:59:59Z')
+  const ui = await card(t, { clock: () => time, pct: 4.2, settingsRevision: 0 })
+  assert.deepEqual(ui.pnlParts(), ['+4.20%'])
+  time += 2000
+  ui.host.snapshotOffline = true
+  await ui.poll()
+  assert.deepEqual(ui.pnlParts(), ['--'])
+  assert.equal(ui.stored.has('stock-pnl-last-snapshot'), false)
 })
