@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
+import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
 import Tools from '@deepseek-ai/dsh-tools'
 import Skills from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -21,6 +22,34 @@ class Http extends Service {
   register(route) { assert(!this.routes.has(route.path),'No duplicate route: '+route.path); this.routes.set(route.path,route); return () => this.routes.delete(route.path) }
 }
 const root=fileURLToPath(new URL('.',import.meta.url)), originalCwd=process.cwd(), originalFetch=globalThis.fetch
+const { dependencies } = JSON.parse(await readFile(root + 'package.json', 'utf8'))
+const version = dependencies['@deepseek-ai/dsh-tools']
+const manifest = JSON.parse(await readFile(new URL(import.meta.resolve('dsh-ths-holdings/package.json')), 'utf8'))
+assert.equal(evaluatePluginCompatibility(manifest), undefined, 'Host must accept the packed plugin without exemptions')
+
+// Mount the host's own execution services. Plugin registration is shared across versions.
+const services = []
+if (dependencies['@deepseek-ai/dsh-session-projection']) {
+  services.push((await import('@deepseek-ai/dsh-session-data')).SessionDataService,
+    (await import('@deepseek-ai/dsh-session-projection')).default)
+}
+services.push(SystemPrompt, Tools)
+const registry = dependencies['@deepseek-ai/dsh-tool-registry-native']
+const executor = dependencies['@deepseek-ai/dsh-tool-executor-native']
+if (registry) services.push(await import('@deepseek-ai/dsh-tool-registry-native'))
+if (executor) services.push(await import('@deepseek-ai/dsh-tool-executor-native'))
+services.push(Skills, Credentials, Http)
+function listTools(ctx) {
+  return registry ? ctx.tools.getAll() : ctx.tools.schemas()
+}
+async function queryPositions(ctx, callId) {
+  const name = 'ths_get_positions'
+  const signal = new AbortController().signal
+  if (!registry && !executor) return ctx.tools.execute({ callId, name, arguments: {}, signal })
+  const reply = await ctx.tools.execute({ calls: [{ type: 'tool_call', id: callId, name, arguments: '{}' }], signal })
+  assert.equal(reply.results[0].callId, callId)
+  return reply.results[0].result
+}
 await mkdir(root+'unrelated-cwd',{recursive:true})
 process.chdir(root+'unrelated-cwd')
 globalThis.fetch=async (url,init)=>{
@@ -35,6 +64,8 @@ globalThis.fetch=async (url,init)=>{
   else if(String(url).endsWith('stock_position')) ex_data={money_remain:'20',total_value:'30.3',total_asset:'50.3',total_liability:'0',position_rate:'0.6024',upload_time:'1792048335000',
     position:[{market:'1',code:'000001',name:'合成证券',count:'3',cost:'10.01',price:'10.1',value:'30.3',hold_profit:'0.27',hold_rate:'0.00899',pre_profit:'0.3',pre_rate:'0.01',position_rate:'1',stock_account:'PRIVATE-ACCOUNT'}]}
   else if(String(url).endsWith('sort_list')) ex_data={list:[{market:'1',code:'000001',name:'合成证券全名'}]}
+  else if(String(url).endsWith('time_share')) ex_data={data:[{time:1,zf:2.5,yk:100}]}
+  else if(String(url).endsWith('getQuotes')) ex_data=[{zqdm:'1A0001',xianjia:3030,zuoshou:3000}]
   else throw new Error('unexpected endpoint')
   return Response.json({error_code:'0',ex_data})
 }
@@ -53,7 +84,7 @@ for (const readme of readmes) {
 }
 const rows=parse(await readFile(new URL('cordis.patch.yml',packageRoot),'utf8')).flatMap(patch=>patch.insert??[])
 assert.equal(rows.length,2,'The installation declares exactly two feature components')
-const cardConfig={cookieEnv:'CUSTOM_COOKIE',fundKeyEnv:'CUSTOM_FUND',pollMs:3456,showCard:false}
+const cardConfig={cookieEnv:'CUSTOM_COOKIE',fundKeyEnv:'CUSTOM_FUND',pollMs:3456,showCard:false,spacingMs:0}
 const configPath=root+'cordis.yml'
 await writeFile(configPath,stringify(rows.map(row=>({...row,...row.id==='ths-holdings'?{config:cardConfig}:{} }))))
 const evidence=[]
@@ -61,7 +92,7 @@ try {
  for(let boot=0;boot<2;boot++){
   const ctx=new Context()
   try {
-   await ctx.plugin(SystemPrompt);await ctx.plugin(Tools);await ctx.plugin(Skills);await ctx.plugin(Credentials);await ctx.plugin(Http)
+   for (const service of services) await ctx.plugin(service)
    ctx.baseUrl=pathToFileURL(root).href
    await ctx.plugin(Loader)
    ctx.loader.builtins.include=Include
@@ -79,16 +110,17 @@ try {
    assert.equal(entry('ths-holdings').options.config.pollMs,3456)
    assert.equal(entry('ths-holdings').options.config.showCard,false)
    if(boot===1)assert.equal(entry('ths-holdings').disabled,true,'Card disabled state survives a cold boot')
+   assert.deepEqual(entry('ths-holdings-shared')?.options.config, [], 'Shared group has an explicit empty child list')
    const until=Date.now()+3000
    while(!(await ctx.skills.get('ths-portfolio-report'))&&Date.now()<until)await new Promise(r=>setTimeout(r,10))
    const skill=await ctx.skills.get('ths-portfolio-report')
    assert(skill?.content.includes('ths_get_positions'),'Skill mounts automatically from installed package')
    assert.equal(skill.source,'bundled')
    assert.equal(skill.invocation.modelInvocable,true);assert.equal(skill.invocation.userInvocable,true)
-   assert.deepEqual(ctx.tools.schemas().map(s=>s.name).filter(n=>n.startsWith('ths_')).sort(),['ths_get_pnl','ths_get_positions','ths_list_portfolios'])
+   assert.deepEqual(listTools(ctx).map(s=>s.name).filter(n=>n.startsWith('ths_')).sort(),['ths_get_pnl','ths_get_positions','ths_list_portfolios'])
    const path=skill.resourceBase.path
    assert(path.includes('node_modules'),'Skill resolves from the installed package')
-   const result=await ctx.tools.execute({callId:'packed-'+boot,name:'ths_get_positions',arguments:{},signal:new AbortController().signal})
+   const result=await queryPositions(ctx, 'packed-'+boot)
    assert.equal(result.isError,false)
    const value=JSON.parse(result.content.filter(x=>x.type==='text').map(x=>x.text).join(''))
    assert.equal(value.status,'ok');assert.equal(value.data.position_count,1)
@@ -97,25 +129,36 @@ try {
    const routes=ctx.get('webServer').routes
    await toggle('ths-holdings-skill',false)
    assert.equal(await ctx.skills.get('ths-portfolio-report'),undefined)
-   if(boot===0)assert(routes.has('/api/stock-pnl'),'Card-only mode retains routes')
+   if (boot === 0) {
+    const card = routes.get('/api/stock-pnl')
+    assert(card, 'Card-only mode retains its API')
+    let snapshot
+    await card.handler({ method: 'GET' }, {
+      writeHead(status) { assert.equal(status, 200) },
+      end(body) { snapshot = JSON.parse(body) },
+    })
+    assert.equal(snapshot.poll_ms, cardConfig.pollMs)
+    assert.equal(snapshot.pnl_yk, 100)
+    assert.equal(snapshot.sh_pct, 1)
+   }
    await toggle('ths-holdings',false)
    assert.equal(routes.size,0,'Last feature releases routes and client carrier')
    assert.equal(ctx.get('thsHoldings'),undefined)
    await toggle('ths-holdings-skill',true)
    assert.equal(ctx.get('thsHoldings').state().card,false)
-   const again=await ctx.tools.execute({callId:'skill-only',name:'ths_get_positions',arguments:{},signal:new AbortController().signal})
+   const again=await queryPositions(ctx, 'skill-only')
    assert.equal(JSON.parse(again.content[0].text).status,'ok','Skill-only mode retains custom credential references from disabled card config')
    await toggle('ths-holdings',true)
    assert.equal(ctx.get('thsHoldings').state().card,true)
-   assert.equal(ctx.tools.schemas().filter(tool=>tool.name.startsWith('ths_')).length,3)
+   assert.equal(listTools(ctx).filter(tool=>tool.name.startsWith('ths_')).length,3)
    await toggle('ths-holdings',false)
    await writeFile(configPath,stringify(rows.map(row=>({...row,...row.id==='ths-holdings'?{config:cardConfig,disabled:true}:{} }))))
    fork.dispose();await fork.await()
    assert.equal(await ctx.skills.get('ths-portfolio-report'),undefined)
-   assert(!ctx.tools.schemas().some(x=>x.name.startsWith('ths_')))
+   assert(!listTools(ctx).some(x=>x.name.startsWith('ths_')))
    evidence.push({boot,automaticSkill:true,toolQuery:true,unrelatedCwd:true,unregisteredOnUnload:true,independentComponents:true,customCredentials:true,coldSettings:true,skillPath:path})
   } finally {await ctx.fiber.dispose()}
  }
 } finally {globalThis.fetch=originalFetch;process.chdir(originalCwd)}
-await writeFile(root+'package-verification.json',JSON.stringify({mode:'packed-artifact-synthetic-ledger',evidence},null,2)+'\n')
+await writeFile(root+'package-verification.json',JSON.stringify({version,mode:'packed-artifact-synthetic-ledger',evidence},null,2)+'\n')
 console.log(JSON.stringify({boots:evidence.length,packedInstallation:true,automaticSkill:true,toolQuery:true,unload:true}))

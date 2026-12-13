@@ -18,13 +18,39 @@ const root=await mkdtemp(join(repo,'dist/packed-install-'))
 run(['run','build'])
 run(['pack','--pack-destination',root])
 const pkg=JSON.parse(await readFile(join(repo,'package.json'),'utf8'))
-const dependencies={'dsh-ths-holdings':'file:./dsh-ths-holdings-'+pkg.version+'.tgz'}
-for(const name of ['@deepseek-ai/cordis-plugin-loader','@deepseek-ai/cordis-plugin-include','@deepseek-ai/cordis','@deepseek-ai/dsh-tools','@deepseek-ai/dsh-skill','@deepseek-ai/dsh-system-prompt','@deepseek-ai/dsh-credentials','@deepseek-ai/dsh-host-webserver'])dependencies[name]=pkg.devDependencies[name]
-dependencies.yaml=pkg.dependencies.yaml
-await writeFile(join(root,'package.json'),JSON.stringify({name:'ths-package-consumer',private:true,type:'module',packageManager:pkg.packageManager,dependencies},null,2))
-run(['install'],root)
-await copyFile(join(repo,'tests/package-consumer.smoke.mjs'),join(root,'consumer.mjs'))
-const child=spawnSync(process.execPath,[join(root,'consumer.mjs')],{cwd:root,env:process.env,stdio:'inherit',windowsHide:true})
-if(child.error)throw child.error
-assert.equal(child.status,0,'Installed package verification failed')
-console.log('Package verification evidence: '+join(root,'package-verification.json'))
+const baseline = pkg.devDependencies['@deepseek-ai/dsh-tools']
+const hosts = [
+  { version: baseline, react: '18.3.1' },
+  { version: '0.2.2-rc.5', react: '18.3.1', cordis: '~4.1.0', loader: '~1.1.0', services: ['tool-executor-native'] },
+  { version: '0.3.0-rc.1', react: '19.3.1', cordis: '~4.2.0', loader: '~1.2.0', services: ['session-data', 'session-projection', 'tool-registry-native'] },
+]
+// Keep the Node 22 job on the original host. Newer DSH versions require Node 24.
+for (const host of process.argv.includes('--all-hosts') ? hosts : hosts.slice(0, 1)) {
+  const cwd = join(root, host.version)
+  await mkdir(cwd)
+  const dependencies = {
+    'dsh-ths-holdings': 'file:../dsh-ths-holdings-' + pkg.version + '.tgz',
+    yaml: pkg.dependencies.yaml,
+    react: host.react,
+    'react-dom': host.react,
+    jsdom: '29.1.1',
+    '@deepseek-ai/cordis': host.cordis ?? pkg.devDependencies['@deepseek-ai/cordis'],
+    '@deepseek-ai/cordis-plugin-include': host.loader ?? pkg.devDependencies['@deepseek-ai/cordis-plugin-include'],
+    '@deepseek-ai/cordis-plugin-loader': host.loader ?? pkg.devDependencies['@deepseek-ai/cordis-plugin-loader'],
+  }
+  for (const name of ['app-boot', 'tools', 'skill', 'system-prompt', 'credentials', 'host-webserver', ...(host.services ?? [])]) {
+    dependencies['@deepseek-ai/dsh-' + name] = host.version
+  }
+  await writeFile(join(cwd, 'package.json'), JSON.stringify({
+    name: 'ths-package-consumer', private: true, type: 'module', packageManager: pkg.packageManager, dependencies,
+  }, null, 2))
+  console.log('Testing packed plugin on DSH ' + host.version)
+  run(['install'], cwd)
+  for (const test of ['package-client.smoke.mjs', 'package-consumer.smoke.mjs']) {
+    await copyFile(join(repo, 'tests', test), join(cwd, test))
+    const child = spawnSync(process.execPath, [test], { cwd, env: process.env, stdio: 'inherit', windowsHide: true })
+    if (child.error) throw child.error
+    assert.equal(child.status, 0, test + ' failed on DSH ' + host.version)
+  }
+  console.log('Package verification evidence: ' + join(cwd, 'package-verification.json'))
+}

@@ -41,4 +41,4 @@ jobs:
       - name: Test
         run: pnpm test
       - name: Build and verify packed installation
-        run: pnpm test:package
+        run: pnpm test:package ${{ matrix.node == '24' && '--all-hosts' || '' }}
