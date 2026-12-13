@@ -14,9 +14,11 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { CookieAcquirer } from './acquire.ts'
 import { settingHandler } from './settings.ts'
-import { TokenRefreshScheduler } from './token-refresh-scheduler.ts'
+import { createHmac, randomBytes } from 'node:crypto'
+import { CredentialWriter } from './credential-writer.ts'
+import { CookieSession } from './token-refresh-scheduler.ts'
 import { collectStats, cookieField, INDEX_URL, normalizeCookie, PNL_URL, type Portfolio, verifyCookie } from './fetch.ts'
-import { DEFAULT_REQUEST_TIMEOUT_MS, shouldRetireToken } from './transport.ts'
+import { DEFAULT_REQUEST_TIMEOUT_MS } from './transport.ts'
 import type { ConnectionView, Stats } from './types.ts'
 import { LedgerClient } from './ledger.ts'
 import { McpAuth } from './mcp-auth.ts'
@@ -140,11 +142,37 @@ function writeJson<T>(res: RouteResponse, status: number, value: T): void {
   res.end(body)
 }
 
-export function createSourceLedger(ctx: Context, spec: ResolvedConfig, changed: () => void): SourceLedger {
-  return new SourceLedger(new LedgerClient(spec, ref => resolveCredential(ctx, ref)), new McpAuth(
+export function createSourceLedger(ctx: Context, spec: ResolvedConfig, changed: () => void, progress?: (running: boolean) => void): SourceLedger {
+  const read = () => resolveCredential(ctx, spec.cookieEnv, AbortSignal.timeout(spec.requestTimeoutMs))
+  const session = new CookieSession({
+    read, progress,
+    apply: async (cookie, expected) => {
+      // Take the same lock as manual and browser login, then compare inside it.
+      const ref = spec.cookieEnv
+      await new CredentialWriter(async value => {
+        if (await read() !== expected || ref !== spec.cookieEnv) throw new Error('登录已更改')
+        await ctx.credentials.set(credentialRef(ref), value)
+      }, spec.requestTimeoutMs, ref).save(cookie)
+    },
+  })
+  ctx.effect(() => () => session.dispose(), 'ths: stop Cookie refresh')
+  const auth = new McpAuth(
     signal => resolveCredential(ctx, MCP_TOKEN_REF, signal),
-    async value => { await ctx.credentials.set(credentialRef(MCP_TOKEN_REF), value) }, changed,
-  ), signal => resolveCredential(ctx, MCP_FUND_KEY_REF, signal), () => spec.requestTimeoutMs)
+    async value => {
+      const previous = await resolveCredential(ctx, MCP_TOKEN_REF)
+      if (!previous || JSON.parse(previous).clientId !== JSON.parse(value).clientId) {
+        await ctx.credentials.unset(credentialRef(MCP_FUND_KEY_REF))
+      }
+      await ctx.credentials.set(credentialRef(MCP_TOKEN_REF), value)
+    }, changed,
+    async () => {
+      await ctx.credentials.unset(credentialRef(MCP_FUND_KEY_REF))
+      await ctx.credentials.unset(credentialRef(MCP_TOKEN_REF))
+      if (await resolveCredential(ctx, MCP_TOKEN_REF)) throw new Error('授权由外部配置提供')
+    },
+  )
+  return new SourceLedger(new LedgerClient(spec, ref => resolveCredential(ctx, ref), undefined, undefined, spec.spacingMs, session),
+    auth, signal => resolveCredential(ctx, MCP_FUND_KEY_REF, signal), () => spec.requestTimeoutMs, undefined, session)
 }
 
 /**
@@ -157,17 +185,14 @@ export function createSourceLedger(ctx: Context, spec: ResolvedConfig, changed: 
 export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: () => void = () => {}, sharedLedger?: SourceLedger): void {
   const spec = resolveConfig(config)
   const ledger = sharedLedger ?? createSourceLedger(ctx, spec, changed)
-  /**
-   * The fund key discovered from `account_list`, kept in memory so a poll does
-   * not pay for discovery again.
-   *
-   * Discovery is a whole extra ledger request, and the gateway rate-limits by
-   * client IP, so repeating it every 60 s competes with the two quote requests
-   * that actually produce the snapshot. The value is only cached after a
-   * successful single-account lookup, and any rejection that indicates a bad
-   * key clears it so the next poll re-discovers rather than staying stuck.
-   */
-  let discoveredFundKey: string | undefined
+  // Opaque cache keys cannot be used to recover user IDs or access tokens.
+  const secret = randomBytes(32)
+  const scope = (source: string, account: string, book: string) => account && book
+    ? createHmac('sha256', secret).update(JSON.stringify([source, account, book])).digest('base64url') : ''
+  let discovered: { account: string; key: string } | undefined
+  let mcpBook: { account: string; key: string } | undefined
+  const cookieUser = (value?: string) => value ? cookieField(normalizeCookie(value), 'userid') || spec.user_id : ''
+  const session = ledger.cookieSession
   const route: WebRoute = {
     kind: 'exact',
     path: ROUTE_PATH,
@@ -175,10 +200,18 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
       try {
         // One deadline covers credentials, optional discovery and both quote requests.
         const signal = AbortSignal.timeout(spec.requestTimeoutMs)
-        const daily = await ledger.mcpDaily(signal)
-        if (daily) {
+        const tokens = await ledger.auth.tokens(signal)
+        if (tokens) {
+          const selected = await resolveCredential(ctx, MCP_FUND_KEY_REF, signal)
+          const daily = await ledger.mcpDaily(signal, selected || '', tokens)
+          if (!daily) throw new Error('数据源已切换')
           const data = daily.pnl.data
-          writeJson(res, 200, { source: 'mcp', pnl_pct: Number(data?.day_pct ?? 0), pnl_yk: Number(data?.day_profit ?? 0),
+          const account = tokens.clientId
+          if (data) mcpBook = { account, key: data.portfolio.id }
+          const invalidSelection = ['PORTFOLIO_NOT_FOUND', 'PORTFOLIO_REQUIRED', 'NO_PORTFOLIOS'].includes(daily.pnl.code)
+          if (invalidSelection) mcpBook = undefined
+          const key = invalidSelection ? '' : data?.portfolio.id || selected || (mcpBook?.account === account ? mcpBook.key : '')
+          writeJson(res, 200, { source: 'mcp', scope: scope('mcp', account, key), pnl_unavailable: !data, pnl_pct: Number(data?.day_pct ?? 0), pnl_yk: Number(data?.day_profit ?? 0),
             sh_pct: daily.shPct ?? 0, index_unavailable: daily.shPct === null, chart_data: [], quote_date: data?.quote_date,
             updated_at: data?.queried_at ?? '', error: daily.pnl.message,
             token_expired: daily.pnl.code === 'AUTH_REQUIRED', poll_ms: spec.pollMs })
@@ -186,39 +219,31 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
         }
         const cookie = await resolveCredential(ctx, spec.cookieEnv, signal)
 
-        // Derive the ledger user id (same fallback as collectStats) so we can
-        // call the account_list API when fund_key has not yet been stored.
-        // The Cookie is normalized first (the store folds long values across
-        // YAML lines and the read inserts a space at each break) and the field
-        // is read with the anchored cookieField — a bare `/userid=/` regex
-        // would match a different `*_userid=` cookie and get the ledger 403.
-        const resolvedUser = spec.user_id.length > 0
-          ? spec.user_id
-          : (cookieField(normalizeCookie(cookie ?? ''), 'userid') ?? '')
-
-        // fund_key: saved credential → config default → cached discovery →
-        // one-shot discovery from account_list. Discovery is its own ledger
-        // request, so it is remembered and reused while it keeps working.
-        //
-        // Each source is normalised to "absent" explicitly: an unset config
-        // resolves to the empty string, and `??` would accept it as a real key
-        // and skip the cache on every poll.
-        const savedFundKey = await resolveCredential(ctx, spec.fundKeyEnv, signal)
-        const configuredFundKey = spec.fund_key.length > 0 ? spec.fund_key : undefined
-        let fundKey = (savedFundKey?.length ? savedFundKey : undefined)
-          ?? configuredFundKey
-          ?? discoveredFundKey
-        if (!fundKey && cookie && resolvedUser) {
+        const account = cookieUser(cookie)
+        const resolvedUser = spec.user_id || account
+        if (discovered?.account !== account) discovered = undefined
+        // Validate persisted or configured selections once per account too.
+        const selected = await resolveCredential(ctx, spec.fundKeyEnv, signal) || spec.fund_key
+        let fundKey = selected || discovered?.key
+        if (cookie && resolvedUser && (!fundKey || discovered?.key !== fundKey)) {
           const result = await ledger.list(signal, 'cookie')
-          if (result.data === null) throw new Error(result.code)
-          const accounts = result.data.portfolios
-          if (accounts.length !== 1) {
-            writeJson(res, 200, { pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [], updated_at: new Date().toISOString(),
-              error: accounts.length === 0 ? '当前登录没有可用账本' : '存在多个账本，请在设置中选择账本', token_expired: false, poll_ms: spec.pollMs })
+          if (result.data === null) {
+            if (signal.aborted) throw signal.reason
+            writeJson(res, 200, { scope: scope('cookie', account, fundKey ?? ''), pnl_unavailable: true, index_unavailable: true,
+              pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [], updated_at: '', error: result.message,
+              token_expired: result.code === 'AUTH_REQUIRED', poll_ms: spec.pollMs })
             return
           }
-          fundKey = accounts[0]!.id
-          discoveredFundKey = fundKey
+          const accounts = result.data.portfolios
+          const chosen = selected ? accounts.find(row => row.id === selected) : accounts.length === 1 ? accounts[0] : undefined
+          if (!chosen) {
+            discovered = undefined
+            writeJson(res, 200, { scope: '', pnl_unavailable: true, index_unavailable: true, pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [], updated_at: new Date().toISOString(),
+              error: accounts.length === 0 ? '当前登录没有可用账本' : selected ? '已保存的账本不可用，请重新选择' : '存在多个账本，请在设置中选择账本', token_expired: false, poll_ms: spec.pollMs })
+            return
+          }
+          fundKey = chosen.id
+          discovered = { account, key: fundKey }
         }
 
         const stats = await collectStats({
@@ -226,26 +251,16 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
           indexUrl: spec.indexUrl,
           cookie,
           cookieEnv: spec.cookieEnv,
-          user_id: spec.user_id,
+          user_id: resolvedUser,
           fund_key: fundKey ?? '',
           signal,
           requestTimeoutMs: spec.requestTimeoutMs,
           spacingMs: spec.spacingMs,
+          session,
         })
-        writeJson(res, 200, { ...stats, poll_ms: spec.pollMs })
-        // Three verdicts schedule a new token. A 401 means the session is gone;
-        // `token_stale` means the stored `v` is no longer accepted, which a
-        // windowless re-mint fixes (measured 8/10 after refresh versus 0/10
-        // before). `shouldRetireToken` is the proactive case: the quota measured
-        // 5-9 requests per token, so retiring one early replaces a refusal the
-        // user would see with a swap they do not.
-        if (stats.token_expired || stats.token_stale === true || shouldRetireToken()) scheduleTokenRefresh()
-        // A rejection that names the account rather than the token means the
-        // cached key is stale (the ledger was renamed or removed), so drop it
-        // and let the next poll re-discover instead of failing forever.
-        else if (stats.error.length > 0 && discoveredFundKey !== undefined && fundKey === discoveredFundKey) {
-          discoveredFundKey = undefined
-        }
+        writeJson(res, 200, { ...stats, scope: scope('cookie', account, fundKey ?? ''), poll_ms: spec.pollMs })
+        if (stats.pnl_unavailable && !stats.token_expired && !stats.token_stale && discovered?.key === fundKey
+          && discovered?.account === account) discovered = undefined
       } catch (error) {
         ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
         if (res.headersSent) {
@@ -273,8 +288,6 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
         }
         const result = await ledger.list(signal, source)
         if (result.data === null) {
-          // `REQUEST_BLOCKED` is the rate-limit window; the transport already
-          // backs off for it, so no token refresh is warranted here.
           writeJson(res, 502, { error: result.code, message: result.message })
           return
         }
@@ -294,7 +307,7 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, handler }), `ui-stock-pnl: ${path}`)
   }
 
-  const mcpAction = (action: () => Promise<unknown>): WebRoute['handler'] => async (req, res) => {
+  const loginAction = (action: () => Promise<unknown>): WebRoute['handler'] => async (req, res) => {
     if (req.method !== 'POST') { writeJson(res, 405, { error: '请使用 POST' }); return }
     if (req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin !== undefined && !URL.canParse(req.headers.origin))
       || (req.headers.origin !== undefined && new URL(req.headers.origin).host !== req.headers.host)) {
@@ -305,10 +318,15 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
     }
     try { writeJson(res, 200, await action()) } catch { writeJson(res, 503, { error: '同花顺授权操作失败，请重试' }) }
   }
-  addRoute('/api/stock-pnl/mcp/start', mcpAction(() => ledger.auth.start(validateMcpAccess)))
+  addRoute('/api/stock-pnl/mcp/start', loginAction(() => ledger.auth.start(validateMcpAccess)))
   // Keep the existing route for installed clients. Switching sources retains the OAuth grant.
-  addRoute('/api/stock-pnl/mcp/disconnect', mcpAction(async () => { await ledger.auth.switchToCookie(); return { state: 'idle' } }))
-  addRoute('/api/stock-pnl/mcp/cancel', mcpAction(async () => { ledger.auth.cancel(); return { state: 'idle' } }))
+  addRoute('/api/stock-pnl/mcp/disconnect', loginAction(async () => { await ledger.auth.switchToCookie(); return { state: 'idle' } }))
+  addRoute('/api/stock-pnl/mcp/forget', loginAction(async () => {
+    await ledger.auth.forget()
+    mcpBook = undefined
+    return { state: 'idle' }
+  }))
+  addRoute('/api/stock-pnl/mcp/cancel', loginAction(async () => { ledger.auth.cancel(); return { state: 'idle' } }))
   addRoute('/api/stock-pnl/mcp/status', async (_req, res) => { writeJson(res, 200, ledger.auth.status()) })
   ctx.effect(() => () => ledger.auth.cancel(), 'ui-stock-pnl: MCP login teardown')
 
@@ -317,38 +335,37 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
   const acquirer = new CookieAcquirer({
     credentialRef: spec.cookieEnv,
     save: async cookie => {
+      const previous = await resolveCredential(ctx, spec.cookieEnv)
+      if ((!cookieUser(cookie) || cookieUser(previous) !== cookieUser(cookie)) && await resolveCredential(ctx, spec.fundKeyEnv)) {
+        await ctx.credentials.unset(credentialRef(spec.fundKeyEnv))
+      }
       await ctx.credentials.set(credentialRef(spec.cookieEnv), cookie)
+      discovered = undefined
+      session?.reset()
       changed()
     },
   })
   ctx.effect(() => async () => { await acquirer.dispose() }, 'ui-stock-pnl: acquire teardown')
 
-  // Silent token refresh: the ledger `v` cannot be synthesised, only re-minted
-  // by the vendor page, so a rejected request schedules a windowless browser run
-  // that replaces just that field. The scheduler bounds how often that happens.
-  const tokenRefresh = new TokenRefreshScheduler({
-    read: async () => resolveCredential(ctx, spec.cookieEnv),
-    apply: async cookie => {
-      await ctx.credentials.set(credentialRef(spec.cookieEnv), cookie)
+  addRoute('/api/stock-pnl/cookie/forget', loginAction(async () => {
+    await acquirer.cancel()
+    await new CredentialWriter(async () => {
+      await ctx.credentials.unset(credentialRef(spec.fundKeyEnv))
+      await ctx.credentials.unset(credentialRef(spec.cookieEnv))
+      discovered = undefined
+      session?.reset()
       changed()
-    },
-  })
-  /** Start a refresh without delaying the response that observed the refusal. */
-  const scheduleTokenRefresh = (): void => {
-    void tokenRefresh.trigger().then(outcome => {
-      // Every outcome is reported: a refresh that never started (an incomplete
-      // stored Cookie, a throttle) is just as worth knowing about as one that
-      // ran and failed, and staying silent hid that distinction.
-      if (outcome.kind === 'refreshed') ctx.logger.info('ui-stock-pnl: 静默刷新令牌成功')
-      else if (outcome.kind === 'failed') ctx.logger.warn(`ui-stock-pnl: 静默刷新失败（${outcome.detail}）`)
-      else if (outcome.kind === 'unmergeable') ctx.logger.warn(`ui-stock-pnl: 静默刷新未执行（${outcome.reason}）`)
-      else ctx.logger.info(`ui-stock-pnl: 静默刷新${outcome.kind === 'throttled' ? '已节流' : '已在进行中'}`)
-    }).catch(error => { ctx.logger.warn(error instanceof Error ? error : new Error(String(error))) })
-  }
+      if (await resolveCredential(ctx, spec.cookieEnv)) throw new Error('Cookie 由外部配置提供')
+    }, spec.requestTimeoutMs, spec.cookieEnv).save('')
+    return { state: 'idle' }
+  }))
 
   addRoute('/api/stock-pnl/cookie', settingHandler(ctx, spec.cookieEnv, true, value => acquirer.saveCookie(value)))
   addRoute('/api/stock-pnl/fund-key', settingHandler(ctx, spec.fundKeyEnv, false, async value => {
-    const ref = value.startsWith('fund_key:') || value.startsWith('manual_id:') ? MCP_FUND_KEY_REF : spec.fundKeyEnv
+    const mcp = value.startsWith('fund_key:') || value.startsWith('manual_id:')
+    const active = await ledger.auth.connection(AbortSignal.timeout(spec.requestTimeoutMs))
+    if (mcp !== (active.source === 'mcp')) throw new Error('数据源已切换，请刷新列表')
+    const ref = mcp ? MCP_FUND_KEY_REF : spec.fundKeyEnv
     await ctx.credentials.set(credentialRef(ref), value)
     changed()
   }))
@@ -358,7 +375,12 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
       const connection = await ledger.auth.connection(signal)
       const ref = connection.source === 'mcp' ? MCP_FUND_KEY_REF : spec.fundKeyEnv
       const value = await resolveCredential(ctx, ref, signal)
-      writeJson(res, 200, { ...connection, fund_key: value ?? (connection.source === 'mcp' ? '' : spec.fund_key) })
+      const mcp = connection.source === 'mcp'
+      const account = mcp ? (await ledger.auth.tokens(signal))?.clientId ?? '' : cookieUser(await resolveCredential(ctx, spec.cookieEnv, signal))
+      const cached = mcp ? mcpBook : discovered
+      const key = value || (mcp ? '' : spec.fund_key) || (cached?.account === account ? cached.key : '')
+      writeJson(res, 200, { ...connection, fund_key: key, scope: scope(connection.source, account, key),
+        identity: scope(connection.source, account, 'login') })
     } catch { writeJson(res, 503, { error: '暂时无法读取账本选择' }) }
   })
 
@@ -375,10 +397,7 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
       }
       const cookie = await resolveCredential(ctx, spec.cookieEnv, signal)
       const user = spec.user_id.length > 0 ? spec.user_id : undefined
-      const result = await verifyCookie(cookie, user, undefined, spec.spacingMs)
-      // Only a genuinely expired session mints a new token. A `blocked` verdict
-      // is the rate-limit window, which the transport already backs off for.
-      if (result.reason === 'expired') scheduleTokenRefresh()
+      const result = await verifyCookie(cookie, user, undefined, spec.spacingMs, session, signal)
       writeJson(res, 200, {
         ...connection,
         configured: cookie !== undefined && cookie.length > 0,

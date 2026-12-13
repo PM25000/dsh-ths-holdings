@@ -201,3 +201,21 @@ it('rejects negative MCP quotes and suppresses analysis when reported values dis
   currentPrice = 10
   assert.equal((await positions()).data?.analysis_available, true)
 })
+
+it('forget removes a saved grant and prevents a late renewal from restoring it', async t => {
+  let value: string | undefined = JSON.stringify({ clientId: 'client', accessToken: 'old', refreshToken: 'refresh', expiresAt: 0 })
+  const auth = new McpAuth(async () => value, async next => { value = next }, () => {}, async () => { value = undefined })
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  t.mock.method(globalThis, 'fetch', async () => {
+    started.resolve()
+    await release.promise
+    return Response.json({ access_token: 'new' })
+  })
+  const signal = AbortSignal.timeout(2000)
+  const task = auth.use((await auth.tokens())!, signal, async () => {})
+  await started.promise
+  await auth.forget()
+  release.resolve()
+  await assert.rejects(task, McpError)
+  assert.deepEqual(await auth.connection(signal), { source: 'cookie', mcp_saved: false })
+})

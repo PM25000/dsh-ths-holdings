@@ -103,7 +103,8 @@ globalThis.fetch = (input, init) => {
     child.once('exit', resolve);
     child.on('error', () => { if (child.pid === undefined) resolve(); });
   });
-  const deadline = setTimeout(() => child.kill(), process.argv.includes('--serve') ? 15 * 60_000 : 90_000);
+  // Preserve production request spacing through all refusals and cold restarts.
+  const deadline = setTimeout(() => child.kill(), process.argv.includes('--serve') ? 15 * 60_000 : 210_000);
   let stopPoll;
   let runtimeVersion;
   try {
@@ -208,12 +209,20 @@ globalThis.fetch = (input, init) => {
     const stats = await json('/api/stock-pnl');
     assert.equal(stats.error, '');
     assert.equal(stats.pnl_pct, 2.5);
+    assert.equal(stats.pnl_unavailable, false);
+    assert.equal(stats.index_unavailable, false);
+    assert.ok(stats.scope);
+    assert.equal((await json('/api/stock-pnl/selection')).scope, stats.scope);
     assert.equal(stats.sh_pct, 1);
     assert.equal(lastPnlFundKey, 'compat-two', 'The snapshot uses the credential saved by the host');
     assert(gatewayRefusals >= 10, 'Every read path must recover from the injected refusals');
     rejectAll = true;
     const refused = await json('/api/stock-pnl');
     assert.equal(refused.token_expired, false);
+    assert.equal(refused.pnl_unavailable, true);
+    assert.equal(refused.index_unavailable, true);
+    assert.equal(refused.scope, stats.scope);
+    assert.doesNotMatch(refused.error, /正在恢复|正在自动更新/);
     assert(refused.error.includes('刷新'));
     assert(!/403|Nginx|private-upstream-body/.test(refused.error));
     const verifyBlocked = await json('/api/stock-pnl/verify');
@@ -242,10 +251,20 @@ globalThis.fetch = (input, init) => {
     await json('/api/ths-compat/components/skill/on');
     assert.equal((await json('/api/ths-compat/model')).tools.length,3);
     fs.writeFileSync(path.join(root,'components-verification.json'),JSON.stringify({twoVisibleComponents:true,localizedNames:true,skillOnlyChat:true,skillOnlySchedule:scheduling.supported,cardOnly:true,neitherReleasesRoutes:true,repeatToggle:true,settingsPreserved:true},null,2));
+    await json('/api/stock-pnl/cookie/forget', {});
+    const loggedOut = await json('/api/stock-pnl');
+    assert.equal(loggedOut.pnl_unavailable, true);
+    assert.equal(loggedOut.index_unavailable, true);
+    assert.equal(loggedOut.scope, '');
+    assert.equal((await json('/api/stock-pnl/selection')).fund_key, '');
+    assert.equal((await json('/api/stock-pnl/verify')).configured, false);
     assert.ok(!stderr.includes('skipping profile bundle "dsh-ths-holdings"'));
-    console.log(JSON.stringify({ host: runtimeVersion, plugin: 'active', components: 2, skillMounted:true, modelTools:3, positionQuery:true, ordinaryChat:true, ordinaryChatCatalog:chat.catalogVisible, slashMenuVisible:true, ordinaryChatWithoutSchedule:!chat.scheduleServicePresent, coldScheduleReport:scheduling.supported, missingScheduleServices:scheduling.missing??[], gatewayRecovery: true, sustainedGatewayFailureSanitized: true, gatewayRefusals, credentialSave: true,
+    console.log(JSON.stringify({ host: runtimeVersion, plugin: 'active', components: 2, skillMounted:true, modelTools:3, positionQuery:true, ordinaryChat:true, ordinaryChatCatalog:chat.catalogVisible, slashMenuVisible:true, ordinaryChatWithoutSchedule:!chat.scheduleServicePresent, coldScheduleReport:scheduling.supported, missingScheduleServices:scheduling.missing??[], logoutCleared:true, quoteAvailability:true, gatewayRecovery: true, sustainedGatewayFailureSanitized: true, gatewayRefusals, credentialSave: true,
       verification: true, portfolios: portfolios.length, snapshot: true, exemptionRequired: false }));
     if (process.argv.includes('--serve')) {
+      // Leave the interactive fixture signed in after testing logout.
+      await json('/api/stock-pnl/cookie', { value: 'userid=compat-test; sid=fixture' });
+      await json('/api/stock-pnl/fund-key', { value: 'compat-two' });
       // A private local handoff for manual UI verification; never print the authenticated URL.
       fs.writeFileSync(path.join(root, 'ready.json'), JSON.stringify({ url: ready.url, origin }), { mode: 0o600 });
       console.log(`UI_READY ${root}`);
@@ -265,4 +284,4 @@ globalThis.fetch = (input, init) => {
     await new Promise(resolve => ledger.close(resolve));
   }
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+main().catch(error => { console.error(error.stack); process.exitCode = 1; });

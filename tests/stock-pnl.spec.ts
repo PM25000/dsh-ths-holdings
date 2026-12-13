@@ -85,6 +85,8 @@ describe('collectStats', () => {
       fetchImpl: async () => { called = true; return jsonResponse(PNL_BODY) },
     })
     assert.equal(called, false)
+    assert.equal(stats.pnl_unavailable, true)
+    assert.equal(stats.index_unavailable, true)
     assert.ok((stats.error)?.includes(COOKIE_ENV))
   })
 
@@ -293,15 +295,13 @@ describe('real Loader composition', () => {
 
 describe('card gateway recovery', () => {
   const base = { pnlUrl: 'https://ledger.test/pnl', indexUrl: 'https://ledger.test/index', cookie: 'userid=test; sid=private', cookieEnv: COOKIE_ENV, user_id: '', fund_key: 'test', now: FIXED_NOW, spacingMs: 0 }
-  it('reports a refusal as pending token work and never exposes its body', async () => {
+  it('reports a refusal without claiming a refresh is in progress and never exposes its body', async () => {
     resetLedgerBreaker()
     let calls = 0
     const stats = await collectStats({ ...base, fetchImpl: async () => { calls++; return new Response('Nginx forbidden private-cookie', { status: 403 }) } })
-    // A refusal means the stored `v` spent its quota: it is flagged for refresh,
-    // NOT treated as an expired session, and the ledger's body never leaks.
     assert.equal(calls, 2); assert.equal(stats.token_expired, false)
     assert.equal(stats.token_stale, true)
-    assert(stats.error.includes('令牌')); assert(!/403|Nginx|private-cookie/.test(stats.error))
+    assert(stats.error.includes('暂时受限')); assert(!/403|Nginx|private-cookie/.test(stats.error))
 
     const result = await verifyCookie(base.cookie, undefined, async () => new Response('private-cookie', { status: 403 }), 0)
     assert.equal(result.reason, 'blocked'); assert.equal(result.valid, false); assert.equal(result.hint, undefined)
@@ -311,7 +311,7 @@ describe('card gateway recovery', () => {
 
 
 describe('card response validation', () => {
-  const base = { pnlUrl: 'https://ledger.test/pnl', indexUrl: 'https://ledger.test/index', cookie: 'userid=fixture; sid=private', cookieEnv: COOKIE_ENV, user_id: '', fund_key: 'fixture', now: FIXED_NOW }
+  const base = { pnlUrl: 'https://ledger.test/pnl', indexUrl: 'https://ledger.test/index', cookie: 'userid=fixture; sid=private', cookieEnv: COOKIE_ENV, user_id: '', fund_key: 'fixture', now: FIXED_NOW, spacingMs: 0 }
   it('does not accept an empty or malformed HTTP-success response as a fresh zero snapshot', async () => {
     for (const body of [null, [], { error_code: '0' }, { error_code: '0', ex_data: { data: [] } },
       { error_code: '0', ex_data: { data: [null] } },
@@ -339,7 +339,7 @@ describe('card response validation', () => {
   })
   it('does not mark malformed account responses as a valid login', async () => {
     for (const body of [null, {}, { error_code: '0' }, { error_code: '0', ex_data: { common: [null] } }]) {
-      const result = await verifyCookie(base.cookie, undefined, async () => jsonResponse(body))
+      const result = await verifyCookie(base.cookie, undefined, async () => jsonResponse(body), 0)
       assert.equal(result.valid, false)
       assert.equal(result.reason, 'parse')
     }

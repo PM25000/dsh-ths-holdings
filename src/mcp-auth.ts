@@ -52,6 +52,7 @@ export class McpAuth {
     private readonly read: (signal?: AbortSignal) => Promise<string | undefined>,
     private readonly save: (value: string) => Promise<void>,
     private readonly changed: () => void,
+    private readonly clear?: () => Promise<void>,
   ) {}
 
   private async savedTokens(signal?: AbortSignal): Promise<StoredTokens | undefined> {
@@ -118,6 +119,15 @@ export class McpAuth {
     this.login?.server?.close()
     this.login = undefined
     this.view = { state: 'idle' }
+  }
+
+  async forget(): Promise<void> {
+    this.cancel()
+    await this.update(async () => {
+      if (!this.clear) throw new Error('无法清除授权')
+      await this.clear()
+      this.changed()
+    })
   }
 
   async switchToCookie(): Promise<void> {

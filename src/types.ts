@@ -38,11 +38,7 @@ export interface Stats {
   readonly error: string
   /** True when the ledger explicitly requires reauthentication (HTTP 401). */
   readonly token_expired: boolean
-  /**
-   * The gateway refused a request that had already waited out the rate-limit
-   * cooldown. A fresh `v` restores service (measured 8/10 versus 0/10 for the
-   * stale one), so this is the signal that schedules a silent token refresh.
-   */
+  /** At least one quote was refused after bounded recovery. */
   readonly token_stale?: boolean
 }
 

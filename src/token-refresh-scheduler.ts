@@ -13,17 +13,10 @@
  * The scheduler owns no credentials: it calls the injected `refresh` and hands
  * the result to the injected `apply`.
  */
-import { mergeRefreshedToken, refreshTokenSilently, type SilentRefreshResult } from './silent-refresh.ts'
-import { beginTokenRefresh, resolveTokenRefresh } from './transport.ts'
+import { mergeRefreshedToken, readToken, refreshTokenSilently, type SilentRefreshResult } from './silent-refresh.ts'
+import { abortable, type CookieRecovery } from './transport.ts'
+import { normalizeCookie } from './fetch.ts'
 
-/**
- * Minimum spacing between two silent refreshes.
- *
- * Shorter than a rate-limit cooldown because a stale `v` is a routine event
- * rather than a fault: the token stops being accepted and service only resumes
- * once a new one is minted. A launch costs about three seconds, far less than
- * leaving the card broken for minutes.
- */
 const MIN_INTERVAL_MS = 30_000
 /** Backoff steps applied after consecutive failures, in milliseconds. */
 const BACKOFF_MS = [5 * 60_000, 15 * 60_000, 60 * 60_000] as const
@@ -45,11 +38,12 @@ export interface TokenRefreshOptions {
   /** Read the Cookie currently stored for the ledger. */
   readonly read: () => Promise<string | undefined>
   /** Persist a merged Cookie. */
-  readonly apply: (cookie: string) => Promise<void>
+  readonly apply: (cookie: string, expected: string) => Promise<void>
   /** Test seam: the refresh itself; defaults to {@link refreshTokenSilently}. */
   readonly refresh?: (signal?: AbortSignal) => Promise<SilentRefreshResult>
   /** Test seam: clock; defaults to `Date.now`. */
   readonly now?: () => number
+  readonly progress?: (running: boolean) => void
 }
 
 /**
@@ -73,8 +67,7 @@ export class TokenRefreshScheduler {
   /** Whether a trigger would currently start work rather than be throttled. */
   private ready(): boolean {
     const elapsed = this.now() - this.lastAttemptAt
-    if (elapsed >= this.backoffMs()) return true
-    return false
+    return elapsed >= this.backoffMs()
   }
 
   /** The wait required after the current failure streak. */
@@ -89,43 +82,19 @@ export class TokenRefreshScheduler {
    * @param signal - optional cancellation of the underlying browser run.
    * @returns what the scheduler decided; never throws for an expected failure.
    */
-  async trigger(signal?: AbortSignal): Promise<RefreshOutcome> {
+  async trigger(signal?: AbortSignal, expected?: string): Promise<RefreshOutcome> {
     if (this.running) return { kind: 'joined' }
-    if (!this.ready()) {
-      // A refresh that policy declines to run must still release anyone parked
-      // on it. The transport sets its spent flag when it sees a refusal and
-      // waits for a refresh to clear it, so returning without resolving left
-      // that flag set forever: every later request was refused, re-armed the
-      // flag, and asked for a refresh the interval kept declining — the card
-      // sat on "正在自动更新登录令牌…" indefinitely.
-      resolveTokenRefresh(false)
-      return { kind: 'throttled' }
-    }
-    this.running = this.attempt(signal).finally(() => { this.running = undefined })
+    if (!this.ready()) return { kind: 'throttled' }
+    this.running = this.run(signal, expected).finally(() => { this.running = undefined })
     return this.running
   }
 
-  private async attempt(signal?: AbortSignal): Promise<RefreshOutcome> {
-    this.lastAttemptAt = this.now()
-    // Publish the refresh before doing any work, so requests that meet a
-    // refusal park here instead of guessing a cooldown. Every return below
-    // releases them, including the failure paths: a broken browser launch must
-    // not strand callers forever.
-    beginTokenRefresh()
-    try {
-      return await this.run(signal)
-    } finally {
-      // `run` reports success through its outcome; the flag itself is set here
-      // so the release always knows whether a usable token was stored.
-      resolveTokenRefresh(this.lastOutcomeRefreshed)
-    }
+  async idle(signal: AbortSignal): Promise<void> {
+    if (this.running) await abortable(this.running, signal)
   }
 
-  /** Set by {@link run} so the release in {@link attempt} sees the verdict. */
-  private lastOutcomeRefreshed = false
-
-  private async run(signal?: AbortSignal): Promise<RefreshOutcome> {
-    this.lastOutcomeRefreshed = false
+  private async run(signal?: AbortSignal, expected?: string): Promise<RefreshOutcome> {
+    this.lastAttemptAt = this.now()
     let saved: string | undefined
     try {
       saved = await this.options.read()
@@ -134,7 +103,13 @@ export class TokenRefreshScheduler {
     }
     if (!saved) return { kind: 'unmergeable', reason: '未配置 Cookie' }
 
-    const result = await this.refresh(signal)
+    if (signal?.aborted || (expected && normalizeCookie(saved) !== expected)) return { kind: 'unmergeable', reason: '登录已更改' }
+    if (!readToken(saved)) return { kind: 'unmergeable', reason: 'no-token' }
+    if (!/(?:^|;\s*)userid=[^;]+/.test(saved)) return { kind: 'unmergeable', reason: 'incomplete' }
+    this.options.progress?.(true)
+    let result: SilentRefreshResult
+    try { result = await this.refresh(signal) }
+    finally { this.options.progress?.(false) }
     if (!result.ok || result.token === undefined) {
       this.failures++
       return { kind: 'failed', detail: result.detail ?? '静默刷新未生成新令牌' }
@@ -143,19 +118,64 @@ export class TokenRefreshScheduler {
     if (!merged.ok) return { kind: 'unmergeable', reason: merged.reason }
 
     try {
-      await this.options.apply(merged.cookie)
+      if (signal?.aborted || await this.options.read() !== saved) return { kind: 'unmergeable', reason: '登录已更改' }
+      await this.options.apply(merged.cookie, saved)
     } catch {
       this.failures++
       return { kind: 'failed', detail: '保存刷新后的凭据失败' }
     }
     this.failures = 0
-    this.lastOutcomeRefreshed = true
     return { kind: 'refreshed' }
   }
 
-  /** Test seam: forget the interval and backoff state. */
+  /** A new login does not inherit another account's failure streak. */
   reset(): void {
     this.lastAttemptAt = Number.NEGATIVE_INFINITY
     this.failures = 0
+  }
+}
+
+/** A request may adopt a renewed token, never a different login. */
+function sessionFields(cookie: string): string {
+  return normalizeCookie(cookie).split('; ').filter(field => !field.startsWith('v=')).join('; ')
+}
+
+export class CookieSession implements CookieRecovery {
+  private readonly scheduler: TokenRefreshScheduler
+  private readonly lifetime = new AbortController()
+  private status = ''
+  constructor(private readonly options: TokenRefreshOptions) {
+    this.scheduler = new TokenRefreshScheduler(options)
+  }
+  dispose() { this.lifetime.abort() }
+  reset() { this.status = ''; this.scheduler.reset() }
+  message() { return this.status || '请求暂时受限，请稍后刷新' }
+
+  async current(cookie: string, signal: AbortSignal): Promise<string> {
+    await this.scheduler.idle(signal)
+    this.lifetime.signal.throwIfAborted()
+    signal.throwIfAborted()
+    const saved = normalizeCookie(await abortable(this.options.read(), signal) ?? '')
+    if (!saved || sessionFields(saved) !== sessionFields(cookie)) throw new Error('登录已更改，请刷新')
+    return saved
+  }
+
+  async recover(cookie: string, signal: AbortSignal): Promise<boolean> {
+    if (await this.current(cookie, signal) !== cookie) return true
+    this.status = '正在恢复登录状态…'
+    const task = this.scheduler.trigger(this.lifetime.signal, cookie).then(async outcome => {
+      if (outcome.kind === 'joined') {
+        await this.scheduler.idle(signal)
+        return
+      }
+      this.status = {
+        refreshed: '登录已刷新，账本仍暂时不可用，请稍后重试',
+        failed: '自动刷新失败，请稍后重试或重新登录',
+        unmergeable: '无法自动刷新，请重新登录或连接官方 MCP',
+        throttled: '自动刷新等待重试，请稍后再试',
+      }[outcome.kind]
+    }).catch(() => { this.status = '自动刷新失败，请重新登录' })
+    await abortable(task, signal)
+    return await this.current(cookie, signal) !== cookie
   }
 }

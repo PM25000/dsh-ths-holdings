@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { inspectVToken, readVToken, refreshLedgerRequest } from '../src/v-token.ts'
-import { fetchLedger, isTokenSuspectedStale, resetLedgerThrottle } from '../src/transport.ts'
+import { fetchLedger, resetLedgerThrottle } from '../src/transport.ts'
 
 // Synthetic token built independently of the implementation under test: a
 // 54-byte frame of [0x04][52-byte payload][seed] with one byte of every two
@@ -79,7 +79,7 @@ describe('Chameleon v token inspection', () => {
 })
 
 describe('ledger transport recovery', () => {
-  it('reports a refusal without retrying and marks the token spent', async () => {
+  it('reports a refusal once when no recovery policy is configured', async () => {
     resetLedgerThrottle()
     let calls = 0
     const response = await fetchLedger(async () => { calls++; return new Response('forbidden', { status: 403 }) },
@@ -88,7 +88,6 @@ describe('ledger transport recovery', () => {
     // The host mints a replacement; the transport just reports the verdict.
     assert.equal(calls, 1)
     assert.equal(response.status, 403)
-    assert.equal(isTokenSuspectedStale(), true)
   })
   it('retries a transient 5xx once and keeps the caller Cookie untouched', async () => {
     resetLedgerThrottle()

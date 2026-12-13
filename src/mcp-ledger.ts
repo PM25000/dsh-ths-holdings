@@ -1,5 +1,6 @@
 import Decimal from 'decimal.js'
-import type { McpAuth } from './mcp-auth.ts'
+import type { CookieSession } from './token-refresh-scheduler.ts'
+import type { McpAuth, McpTokens } from './mcp-auth.ts'
 import { McpError, record, withMcp } from './mcp-transport.ts'
 import type { PnlResult, PortfoliosResult, PositionsResult } from './report-schema.ts'
 import { LedgerError, validateHolding, type LedgerClient } from './ledger.ts'
@@ -78,6 +79,7 @@ export class SourceLedger implements Reader {
     private readonly selected: (signal: AbortSignal) => Promise<string | undefined>,
     private readonly timeout: () => number,
     private readonly now: () => Date = () => new Date(),
+    readonly cookieSession?: CookieSession,
   ) {}
 
   private async run<T>(signal: AbortSignal, legacy: () => Promise<T>, official: (call: Call, signal: AbortSignal) => Promise<T>, source?: ConnectionView['source']) {
@@ -158,9 +160,9 @@ export class SourceLedger implements Reader {
   }
 
   /** Use only a point explicitly dated today in Beijing. This API returns daily samples. */
-  async mcpDaily(signal: AbortSignal, requested?: string): Promise<DailySnapshot | null> {
+  async mcpDaily(signal: AbortSignal, requested?: string, existing?: McpTokens): Promise<DailySnapshot | null> {
     const timed = AbortSignal.any([signal, AbortSignal.timeout(this.timeout())])
-    const tokens = await this.auth.tokens(timed)
+    const tokens = existing ?? await this.auth.tokens(timed)
     if (!tokens) return null
     try {
       const quoteDate = tradingDate.format(this.now())

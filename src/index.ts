@@ -9,7 +9,7 @@ export { Config, ROUTE_PATH, type LiveConfig, type RouteStats } from './host.ts'
 export const name = 'ths-holdings'
 export const inject = ['loader', 'webServer', 'credentials']
 export type Component = 'card' | 'skill'
-export interface ComponentState { card: boolean; skill: boolean; revision: number }
+export interface ComponentState { card: boolean; skill: boolean; revision: number; recovering?: boolean }
 declare module '@deepseek-ai/cordis' {
   interface Context { thsHoldings: HoldingsRuntime }
 }
@@ -22,6 +22,7 @@ export class HoldingsRuntime extends Service {
   private session?: Fiber
   private queue = Promise.resolve()
   private revision = 0
+  private recovering = false
   private readonly config: HostConfig | LiveConfig
   private cardConfig?: HostConfig | LiveConfig
   constructor(private readonly owner: Context, fallback: HostConfig | LiveConfig) {
@@ -31,7 +32,10 @@ export class HoldingsRuntime extends Service {
       const entry = [...(ctx.get('loader')?.entries() ?? [])].find(row => row.options.id === 'ths-holdings')
       return Reflect.get(entry?.options.config ?? this.cardConfig ?? fallback, key)
     } })
-    this.ledger = createSourceLedger(ctx, resolveConfig(this.config), () => this.changed())
+    this.ledger = createSourceLedger(ctx, resolveConfig(this.config), () => this.changed(), running => {
+      this.recovering = running
+      this.publish()
+    })
     const streams = new Set<Parameters<WebRoute['handler']>[1]>()
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/stock-pnl/components', handler: (req, res) => {
       if (req.method !== 'GET') { res.writeHead(405); res.end(); return }
@@ -46,7 +50,7 @@ export class HoldingsRuntime extends Service {
   }
   state(): ComponentState {
     const active = [...this.leases.values()]
-    return { card: active.includes('card'), skill: active.includes('skill'), revision: this.revision }
+    return { card: active.includes('card'), skill: active.includes('skill'), revision: this.revision, recovering: this.recovering }
   }
   private publish(): void {
     for (const listener of this.listeners) {

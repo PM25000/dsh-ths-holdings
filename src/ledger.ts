@@ -1,7 +1,7 @@
 /** Strict read-only ledger acquisition shared by model tools and route adapters. */
 import Decimal from 'decimal.js'
 import { cookieField, normalizeCookie, type FetchLike } from './fetch.ts'
-import { fetchLedger } from './transport.ts'
+import { fetchLedger, type CookieRecovery } from './transport.ts'
 import type { PnlResult, PortfoliosResult, PositionsResult } from './report-schema.ts'
 
 const D = Decimal.clone({ precision: 40 })
@@ -86,6 +86,7 @@ export class LedgerClient {
      * their own clock set it to `0` to keep their deadlines meaningful.
      */
     private readonly spacingMs?: number,
+    private readonly session?: CookieRecovery,
   ) {}
   private async read(ref: string, signal: AbortSignal): Promise<string | undefined> {
     abort(signal)
@@ -118,14 +119,14 @@ export class LedgerClient {
     abort(signal)
     let response: Response
     try {
-      response = await fetchLedger(this.fetchImpl, url, { method: 'POST', headers, body, signal }, { retryTransient: true, spacingMs: this.spacingMs })
+      response = await fetchLedger(this.fetchImpl, url, { method: 'POST', headers, body, signal }, { retryTransient: true, spacingMs: this.spacingMs, session: this.session })
     } catch {
       abort(signal)
       throw new LedgerError('NETWORK_ERROR', '账本网络请求失败')
     }
     if (response.status >= 300 && response.status < 400) throw new LedgerError('REDIRECT_REFUSED', '账本请求发生重定向，已停止')
     if (response.status === 401) throw new LedgerError('AUTH_REQUIRED', '登录状态已失效，请重新登录')
-    if (response.status === 403) throw new LedgerError('REQUEST_BLOCKED', '请求暂时被拒绝，请稍后重试')
+    if (response.status === 403) throw new LedgerError('REQUEST_BLOCKED', this.session?.message() ?? '请求暂时被拒绝，请稍后重试')
     if (response.status === 429 || response.status >= 500) throw new LedgerError('SERVICE_UNAVAILABLE', '账本服务暂时不可用')
     if (!response.ok) throw new LedgerError('HTTP_ERROR', '账本请求失败')
     let result: Row

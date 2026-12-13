@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { beforeEach, describe, it, type TestContext } from 'node:test'
 import type { Context } from '@deepseek-ai/cordis'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import { apply } from '../src/host.ts'
+import { apply, createSourceLedger, resolveConfig } from '../src/host.ts'
 import type { FetchLike } from '../src/fetch.ts'
+import { CookieSession } from '../src/token-refresh-scheduler.ts'
 import { resetLedgerThrottle } from '../src/transport.ts'
 
 function deferred<T>() {
@@ -15,13 +16,11 @@ function deferred<T>() {
 
 function host(t: TestContext, credentials: (ref: string) => Promise<string | undefined>, fetchImpl: FetchLike, requestTimeoutMs = 100) {
   t.mock.method(globalThis, 'fetch', fetchImpl)
-  // The spent-token flag and any pending refresh wait are module-wide, so each
-  // case must start from a clean transport rather than inheriting the last one.
   resetLedgerThrottle()
   const routes = new Map<string, WebRoute>()
   const disposers: Array<() => void | Promise<void>> = []
   const log: string[] = []
-  apply({
+  const ctx = {
     inject: () => {}, get: () => undefined,
     logger: { warn: (...args: unknown[]) => { log.push(args.map(String).join(' ')) }, info: (...args: unknown[]) => { log.push(args.map(String).join(' ')) } },
     credentials: { resolve: async (ref: string) => {
@@ -30,23 +29,23 @@ function host(t: TestContext, credentials: (ref: string) => Promise<string | und
     } },
     webServer: { register: (route: WebRoute) => { routes.set(route.path, route); return () => routes.delete(route.path) } },
     effect: (callback: () => () => void | Promise<void>) => { disposers.push(callback()) },
-  } as unknown as Context, { requestTimeoutMs, pnlUrl: 'https://ledger.test/pnl', indexUrl: 'https://ledger.test/index', spacingMs: 0 })
+  } as unknown as Context
+  const config = { requestTimeoutMs, pnlUrl: 'https://ledger.test/pnl', indexUrl: 'https://ledger.test/index', spacingMs: 0 }
+  const ledger = createSourceLedger(ctx, resolveConfig(config), () => {})
+  apply(ctx, config, undefined, ledger)
   t.after(async () => { for (const dispose of disposers) await dispose() })
-  const run = async () => {
+  const run = async (path = '') => {
     let status = 0, body = ''
     const res = { headersSent: false,
       writeHead: (code: number) => { status = code },
       end: (value?: string) => { body = value ?? '' }, destroy: () => {},
     }
-    // Each call is one snapshot. The per-token request count is module-wide and
-    // would otherwise accumulate across the several calls a case makes, making
-    // the host retire a token that this case never meant to spend.
-    resetLedgerThrottle()
-    await routes.get('/api/stock-pnl')!.handler({} as never, res as never)
+    await routes.get('/api/stock-pnl' + path)!.handler({} as never, res as never)
     return { status, body }
   }
   /** Diagnostics emitted by the host, used to observe whether a refresh ran. */
   run.log = log
+  run.ledger = ledger
   return run
 }
 
@@ -69,7 +68,7 @@ describe('card operation deadline', () => {
     it(`bounds a stalled ${stalledRef} read and ignores its late result`, async t => {
       const late = deferred<string | undefined>()
       let requests = 0
-      const run = host(t, async ref => ref === stalledRef ? late.promise : 'userid=synthetic; sid=fixture', async () => {
+      const run = host(t, async ref => ref === stalledRef ? late.promise : ref === 'STOCK_PNL_COOKIE' ? 'userid=synthetic; sid=fixture' : undefined, async () => {
         requests++
         throw new Error('No request may follow an expired credential read')
       })
@@ -190,55 +189,96 @@ describe('card operation deadline', () => {
     assert.equal(endpoints.filter(url => url.endsWith('account_list')).length, 1)
   })
 
-  it('mints a new token when the gateway refuses the stored one', async t => {
-    // A complete stored Cookie so the refresh is not rejected before it runs.
-    const cookie = `userid=synthetic; sess_tk=fixture; v=${'A'.repeat(72)}`
-    const run = host(t, async ref => ref === 'STOCK_PNL_COOKIE' ? cookie : undefined,
-      async url => {
-        if (url.endsWith('account_list')) return Response.json({ error_code: '0', ex_data: { common: [{ fund_key: 'solo', manualname: 'Synthetic', brokername: 'Fixture' }] } })
-        // Both quote requests are refused: the token has spent its quota.
-        if (url.endsWith('/pnl')) return new Response('Nginx forbidden', { status: 403 })
-        if (url.endsWith('/index')) return new Response('Nginx forbidden', { status: 403 })
-        throw new Error('Unexpected endpoint: ' + url)
-      }, 5_000)
-
-    const result = await run()
-    assert.equal(result.status, 200)
-    const body = JSON.parse(result.body)
-    // A refusal is not an expired session, and it is reported as pending work:
-    // a new `v` restores service immediately (measured 3/3).
-    assert.equal(body.token_expired, false)
-    assert.equal(body.token_stale, true)
-    assert.notEqual(body.error, '')
-    // A 403 must schedule the windowless browser refresh.
-    for (let i = 0; i < 50 && !run.log.some(line => line.includes('静默刷新')); i++) {
-      await new Promise(resolve => setTimeout(resolve, 20))
-    }
-    assert(run.log.some(line => line.includes('静默刷新')), 'a refusal must schedule a silent token refresh')
+  it('discovers a fresh book for a new user and never shares cache scope', async t => {
+    let user = 'one'
+    const requests: string[] = []
+    const run = host(t, async ref => ref === 'STOCK_PNL_COOKIE' ? 'userid=' + user : undefined, async (url, init) => {
+      if (url.endsWith('account_list')) return Response.json({ error_code: 0, ex_data: { common: [{ fund_key: user + '-fund' }] } })
+      if (url.endsWith('/index')) return Response.json({ error_code: 0, ex_data: [] })
+      requests.push(new URLSearchParams(String(init.body)).get('fund_key')!)
+      return Response.json({ error_code: 0, ex_data: { data: [{ time: 1, zf: 1, yk: 10 }] } })
+    })
+    const a = JSON.parse((await run()).body)
+    assert.equal(JSON.parse((await run('/selection')).body).scope, a.scope)
+    user = 'two'
+    assert.equal(JSON.parse((await run('/selection')).body).scope, '')
+    const b = JSON.parse((await run()).body)
+    assert.notEqual(a.scope, b.scope)
+    assert.deepEqual(requests, ['one-fund', 'two-fund'])
   })
 
-  it('mints a new token when the session is genuinely expired', async t => {
-    // A complete stored Cookie, so the refresh is not rejected before it runs.
-    const cookie = `userid=synthetic; sess_tk=fixture; v=${'A'.repeat(72)}`
-    const run = host(t, async ref => ref === 'STOCK_PNL_COOKIE' ? cookie : undefined,
+  it('never sends a saved fund key from a different account to the quote endpoint', async t => {
+    let quotes = 0
+    const run = host(t, async ref => ref === 'STOCK_PNL_COOKIE' ? 'userid=B' : ref === 'STOCK_PNL_FUND_KEY' ? 'a-fund' : undefined,
       async url => {
-        if (url.endsWith('account_list')) return Response.json({ error_code: '0', ex_data: { common: [{ fund_key: 'solo', manualname: 'Synthetic', brokername: 'Fixture' }] } })
-        // The ledger explicitly requires re-authentication.
-        if (url.endsWith('/pnl')) return new Response('unauthorized', { status: 401 })
-        if (url.endsWith('/index')) return new Response('unauthorized', { status: 401 })
-        throw new Error('Unexpected endpoint: ' + url)
-      }, 5_000)
-
-    const result = await run()
-    assert.equal(result.status, 200)
-    assert.equal(JSON.parse(result.body).token_expired, true)
-    // The refresh is dispatched without delaying the response and then tries to
-    // launch a browser, which fails in this environment. Poll briefly for the
-    // diagnostic rather than assuming a single tick is enough.
-    for (let i = 0; i < 50 && !run.log.some(line => line.includes('静默刷新')); i++) {
-      await new Promise(resolve => setTimeout(resolve, 20))
-    }
-    // A 401 is the one verdict that schedules a refresh.
-    assert(run.log.some(line => line.includes('静默刷新')), '401 must schedule a silent token refresh')
+        if (!url.endsWith('account_list')) quotes++
+        return Response.json({ error_code: 0, ex_data: { common: [{ fund_key: 'b-fund' }] } })
+      })
+    const body = JSON.parse((await run()).body)
+    assert.match(body.error, /重新选择/)
+    assert.equal(body.pnl_unavailable, true)
+    assert.equal(quotes, 0)
   })
+
+  it('reports both values unavailable for multiple accounts without a selection', async t => {
+    const run = host(t, async ref => ref === 'STOCK_PNL_COOKIE' ? 'userid=test' : undefined,
+      async () => Response.json({ error_code: 0, ex_data: { common: [{ fund_key: 'one' }, { fund_key: 'two' }] } }))
+    const data = JSON.parse((await run()).body)
+    assert.equal(data.pnl_unavailable, true)
+    assert.equal(data.index_unavailable, true)
+  })
+
+  for (const path of ['', '/verify', '/portfolios', 'skill', 'quotes']) {
+    it('handles sustained refusals on ' + (path || 'initial discovery') + ' through the shared session', async t => {
+      let recoveries = 0
+      t.mock.method(CookieSession.prototype, 'recover', async () => { recoveries++; return false })
+      const run = host(t, async ref => ref === 'STOCK_PNL_COOKIE' ? 'userid=test' :
+        ref === 'STOCK_PNL_FUND_KEY' && path === 'quotes' ? 'test-book' : undefined,
+      async url => path === 'quotes' && url.endsWith('account_list')
+        ? Response.json({ error_code: 0, ex_data: { common: [{ fund_key: 'test-book' }] } })
+        : new Response(null, { status: 403 }), 5000)
+      if (path === 'skill') {
+        assert.equal((await run.ledger.positions(AbortSignal.timeout(5000))).code, 'REQUEST_BLOCKED')
+      } else {
+        const response = await run(path === 'quotes' ? '' : path)
+        assert.equal(response.status, path === '/portfolios' ? 502 : 200)
+        const body = JSON.parse(response.body)
+        if (path === '/verify') assert.equal(body.reason, 'blocked')
+        else if (path !== '/portfolios') assert.equal(body.pnl_unavailable, true)
+        if (path === 'quotes') assert.equal(body.token_stale, true)
+        assert.doesNotMatch(response.body, /正在自动更新|正在恢复/)
+      }
+      assert.ok(recoveries > 0)
+    })
+  }
+
+  it('asks the user to sign in on 401 without launching a background browser', async t => {
+    let runs = 0
+    t.mock.method(CookieSession.prototype, 'recover', async () => { runs++; return false })
+    const run = host(t, async ref => ref === 'STOCK_PNL_COOKIE' ? 'userid=test' : undefined,
+      async () => new Response(null, { status: 401 }))
+    assert.equal(JSON.parse((await run()).body).token_expired, true)
+    assert.equal(JSON.parse((await run('/verify')).body).reason, 'expired')
+    assert.equal(runs, 0)
+  })
+})
+
+it('marks an MCP day without data unavailable on the actual card route', async t => {
+  const run = host(t, async ref => ref === 'STOCK_PNL_MCP_TOKEN'
+    ? JSON.stringify({ clientId: 'client-test', accessToken: 'fixture' }) : undefined, async () => {
+    throw new Error('No Cookie query expected')
+  })
+  t.mock.method(run.ledger, 'mcpDaily', async () => ({
+    pnl: { status: 'error', data: null, code: 'MCP_TODAY_PNL_UNAVAILABLE', message: '暂无今日盈亏', warnings: [] },
+    shPct: null,
+  }))
+  const response = await run()
+  assert.equal(response.status, 200)
+  const data = JSON.parse(response.body)
+  assert.equal(data.source, 'mcp')
+  assert.equal(data.pnl_unavailable, true)
+  assert.equal(data.index_unavailable, true)
+  assert.equal(data.token_expired, false)
+  assert.equal(data.updated_at, '')
+  assert.doesNotMatch(response.body, /fixture|client-test/)
 })
