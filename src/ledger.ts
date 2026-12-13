@@ -47,6 +47,19 @@ function total(values: (string | null)[]): string | null {
 function ratio(a: string | null, b: string | null): string | null {
   return a === null || b === null || new D(b).isZero() ? null : new D(a).div(b).times(100).toDecimalPlaces(6).toFixed()
 }
+export function validateHolding(
+  p: { count: string | null; price: string | null; value: string | null },
+  key: string, warn: (warning: string) => void,
+): void {
+  if ((p.price !== null && new D(p.price).isNegative()) || (p.value !== null && new D(p.value).isNegative())) {
+    throw new LedgerError('INVALID_RESPONSE', '持仓价格或市值为负数')
+  }
+  if (p.count !== null && new D(p.count).isNegative()) throw new LedgerError('UNSUPPORTED_ACCOUNT', '目前不支持空头或融资融券账本')
+  if (p.count !== null && p.price !== null && p.value !== null && new D(p.count).times(p.price).minus(p.value).abs().gt('0.01')) {
+    warn('POSITION_VALUE_MISMATCH:' + key)
+  }
+}
+
 function iso(value: unknown): string | null {
   const raw = scalar(value)
   if (!/^\d{13}$/.test(raw)) return null
@@ -175,12 +188,10 @@ export class LedgerClient {
           holding_profit: number(row.hold_profit), holding_pct: pct(row.hold_rate),
           day_profit: number(row.pre_profit), day_pct: pct(row.pre_rate),
           weight_in_positions_pct: pct(row.position_rate), weight_in_assets_pct: ratio(number(row.value), assets.total_asset) }
-        if ((p.price !== null && new D(p.price).isNegative()) || (p.value !== null && new D(p.value).isNegative())) throw new LedgerError('INVALID_RESPONSE', '持仓价格或市值为负数')
-        if (p.count !== null && new D(p.count).isNegative()) throw new LedgerError('UNSUPPORTED_ACCOUNT', '目前不支持空头或融资融券账本')
+        validateHolding(p, key, warning => warnings.push(warning))
         const expectedWeight = ratio(p.value, assets.total_value)
         if (p.weight_in_positions_pct !== null && expectedWeight !== null && new D(p.weight_in_positions_pct).minus(expectedWeight).abs().gt('0.0051')) warnings.push('POSITION_WEIGHT_MISMATCH:' + key)
         if (Object.values(p).some(v => v === null)) warnings.push('MISSING_POSITION_FIELDS:' + key)
-        if (p.count !== null && p.price !== null && p.value !== null && new D(p.count).times(p.price).minus(p.value).abs().gt('0.01')) warnings.push('POSITION_VALUE_MISMATCH:' + key)
         return p
       })
       if (Object.values(assets).some(v => v === null)) warnings.push('MISSING_ASSET_FIELDS')

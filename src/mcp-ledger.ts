@@ -2,7 +2,7 @@ import Decimal from 'decimal.js'
 import type { McpAuth } from './mcp-auth.ts'
 import { McpError, record, withMcp } from './mcp-transport.ts'
 import type { PnlResult, PortfoliosResult, PositionsResult } from './report-schema.ts'
-import { LedgerError, type LedgerClient } from './ledger.ts'
+import { LedgerError, validateHolding, type LedgerClient } from './ledger.ts'
 import type { ConnectionView } from './types.ts'
 
 type Call = Parameters<Parameters<typeof withMcp>[2]>[0]
@@ -32,11 +32,13 @@ async function portfolios(call: Call) {
   if (![...supported, 'rzrq_fund_key', 'fund_id', 'cust_id'].some(group => Array.isArray(data[group]))) {
     throw new LedgerError('INVALID_RESPONSE', '同花顺 MCP 未返回可识别的账本列表')
   }
+  const seen = new Set<string>()
   return supported.flatMap(kind => {
     const group = data[kind]
     return Array.isArray(group) ? group.map(record).flatMap(row => {
       const id = typeof row.id === 'string' || typeof row.id === 'number' ? String(row.id).trim() : ''
-      if (!id) return []
+      if (!id || seen.has(kind + ':' + id)) throw new LedgerError('INVALID_RESPONSE', '账本标识缺失或重复')
+      seen.add(kind + ':' + id)
       const sync = typeof row.lastSyncTime === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(row.lastSyncTime)
         ? new Date(row.lastSyncTime.replace(' ', 'T') + '+08:00') : null
       return [{ kind, key: id, uploadedAt: sync && Number.isFinite(sync.getTime()) ? sync.toISOString() : null,
@@ -47,6 +49,7 @@ async function portfolios(call: Call) {
 
 async function selectBook(call: Call, selected?: string) {
   const rows = await portfolios(call)
+  if (!rows.length) throw new LedgerError('NO_PORTFOLIOS', '当前授权没有可用的普通股票账本')
   const book = selected ? rows.find(row => row.portfolio.id === selected || (row.kind === 'fund_key' && row.key === selected)) : rows.length === 1 ? rows[0] : undefined
   if (!book) throw new LedgerError(selected ? 'PORTFOLIO_NOT_FOUND' : 'PORTFOLIO_REQUIRED', '请在插件设置中选择 MCP 股票账本')
   return { ...book, args: { fundKey: book.kind === 'fund_key' ? book.key : '', manualId: book.kind === 'manual_id' ? book.key : '', rzrqFundKey: '' } }
@@ -103,6 +106,9 @@ export class SourceLedger implements Reader {
       const book = await selectBook(call, requested ?? await this.selected(timed))
       const data = record(await call('queryStockPosition', book.args))
       if (!Array.isArray(data.holdings)) throw new LedgerError('INVALID_RESPONSE', '同花顺 MCP 未返回持仓列表')
+      if (data.currency !== undefined && !['CNY', 'RMB', '156'].includes(String(data.currency))) {
+        throw new LedgerError('UNSUPPORTED_ACCOUNT', '目前仅支持人民币普通账本')
+      }
       const liability = decimal(data.totalLiability)
       if (liability !== null && !new Decimal(liability).isZero()) throw new LedgerError('UNSUPPORTED_ACCOUNT', '目前仅支持无融资负债的普通账本')
       const totalValue = decimal(data.totalMarketValue)
@@ -120,7 +126,7 @@ export class SourceLedger implements Reader {
         const price = decimal(row.currentPrice)
         const cost = decimal(row.costPrice)
         const value = decimal(row.marketValue) ?? (count !== null && price !== null ? new Decimal(count).times(price).toFixed() : null)
-        if (count !== null && new Decimal(count).isNegative()) throw new LedgerError('UNSUPPORTED_ACCOUNT', '目前不支持空头持仓')
+        validateHolding({ count, price, value }, market + ':' + code, warning => warnings.add(warning))
         const holdingProfit = decimal(row.holdProfit)
         if ([count, price, cost, value, holdingProfit].includes(null)) warnings.add('MISSING_POSITION_FIELDS')
         return { market, code, name: typeof row.stockName === 'string' && row.stockName ? row.stockName : code,
@@ -131,6 +137,8 @@ export class SourceLedger implements Reader {
       if ([totalValue, totalAsset, cash, liability].includes(null)) warnings.add('MISSING_ASSET_FIELDS')
       if (totalValue !== null && positions.every(row => row.value !== null)
         && positions.reduce((sum, row) => sum.plus(row.value!), new Decimal(0)).minus(totalValue).abs().gt('0.01')) warnings.add('TOTAL_VALUE_MISMATCH')
+      if (totalAsset !== null && !new Decimal(totalAsset).isPositive() && positions.length) warnings.add('TOTAL_ASSET_MISMATCH')
+      if (totalValue !== null && new Decimal(totalValue).isNegative()) throw new LedgerError('INVALID_RESPONSE', '持仓总市值为负数')
       const holdingProfit = positions.every(row => row.holding_profit !== null)
         ? positions.reduce((sum, row) => sum.plus(row.holding_profit!), new Decimal(0)).toFixed() : null
       return { status: 'partial', code: 'PARTIAL_DATA', message: '', warnings: [...warnings], data: {

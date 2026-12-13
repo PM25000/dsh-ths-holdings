@@ -178,3 +178,26 @@ it('reuses the saved authorization after switching to Cookie and only asks for O
   assert.equal(registered, 1)
   assert.equal(await restarted.tokens(), undefined)
 })
+
+it('rejects negative MCP quotes and suppresses analysis when reported values disagree', async t => {
+  let currentPrice = 2
+  const auth = new McpAuth(async () => JSON.stringify({ clientId: 'fixture', accessToken: 'fixture' }), async () => {}, () => {})
+  const ledger = new SourceLedger({} as never, auth, async () => undefined, () => 3000)
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const { id, method, params } = JSON.parse(String(init.body))
+    if (method === 'notifications/initialized') return new Response(null, { status: 202 })
+    const result = method === 'initialize' ? { protocolVersion: '2025-11-25' }
+      : { structuredContent: params.name === 'promptAccountSelection' ? { fund_key: [{ id: 'book' }] }
+        : { holdings: [{ stockCode: '600000', holdQuantity: 10, costPrice: 1, currentPrice, marketValue: 100, holdProfit: 10 }],
+          totalMarketValue: 100, totalAsset: 120, totalLiability: 0, availableFunds: 20 } }
+    return Response.json({ id, result })
+  })
+  const positions = () => ledger.positions(AbortSignal.timeout(3000))
+  const mismatched = await positions()
+  assert.equal(mismatched.data?.analysis_available, false)
+  assert(mismatched.warnings.some(text => text.startsWith('POSITION_VALUE_MISMATCH')))
+  currentPrice = -1
+  assert.equal((await positions()).code, 'INVALID_RESPONSE')
+  currentPrice = 10
+  assert.equal((await positions()).data?.analysis_available, true)
+})
