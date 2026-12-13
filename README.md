@@ -119,13 +119,14 @@ Ask the assistant to confirm the portfolio name and next run time. Check the por
 | Holdings and P&L stop updating | Check that the plugin is **0.4.0 or later**. Fully quit and restart DSH, then verify your sign-in and selected portfolio. |
 | DSH shows “Some plugins could not sync on this page” or `ReactCurrentOwner` after an upgrade | Update the plugin to **0.4.0 or later** and select **Retry this page**. If the error persists, fully quit and restart DSH. |
 | The card says “请配置 Cookie”. Do I need to copy a Cookie? | No. Open ⚙ on the card, click **自动获取 Cookie** and sign in. You can also use official MCP without a Cookie. |
-| Official MCP shows “需重新授权” | Click **检查官方 MCP 授权**. If **打开同花顺授权页** appears, follow the link to authorize access. |
+| The card says “请更新 Cookie” or settings show “Cookie 无效” | Open **⚙** on the card, click **自动获取 Cookie** or **重新自动获取 Cookie**, and sign in again in the browser window. Check the selected portfolio afterward. |
+| The card says “请授权 MCP” or settings show “需重新授权” | Open **⚙** on the card and click **检查官方 MCP 授权**. If **打开同花顺授权页** appears, open the link on the computer running DSH and authorize access. |
 | Where are the intraday chart and Cookie field? | Official MCP provides daily data. Click **切回 Cookie**, then choose **自动获取 Cookie** or expand **手动粘贴 Cookie**. |
 | The Cookie sign-in window stays open after I sign in | Return to the plugin and click **我已登录，继续 →**. If sign-in still does not finish, cancel and try again. |
-| “正在恢复登录…” or “暂时无法验证” | Wait while sign-in recovery is running. If verification is temporarily unavailable, try **↻** beside **选择账本** again later. |
-| “Token 已过期” or “Cookie 无效” | In Cookie mode, click **自动获取 Cookie** or **重新自动获取 Cookie** and sign in to the ledger again. |
+| “正在恢复登录…” or “暂时无法验证” | Wait for automatic sign-in recovery to finish. If verification is temporarily unavailable, click **↻** beside **选择账本** later to check your sign-in and refresh the portfolio list. |
 | The portfolio list is empty or the wrong portfolio appears after switching | Check the active source and account. Click **↻** and select the intended portfolio. MCP and Cookie remember separate selections. |
-| The card shows “上次” or `--` | “上次” marks the last valid reading from today. `--` means no data is available. P&L and the index update independently. Click **立即更新数据** in ⚙ to refresh both. |
+| The card shows “上次” or `--` | P&L and the index refresh independently. “上次” marks the last valid reading from today. `--` means no reading is available. Open **⚙** on the card and click **立即更新数据** to refresh both. |
+| Where can I see the update time and full status message? | The bottom left of the card shows the P&L update time and status. Official MCP shows the trading date. Hover over the date to see the query time, or over a truncated message to read it in full. |
 | My holdings have not changed after a trade | Upload your data again from the Tonghuashun investment ledger app, then refresh the card. Check the upload time in the report if available. |
 | The assistant cannot query holdings | Enable **Portfolio report Skill** in the plugin details. Check **Settings → Tonghuashun holdings → Sign-in and portfolio** for the active account and portfolio. |
 | Why did the report fail when the card still shows values? | The card may show an earlier reading. Reports use only the current query. Follow the error message in the report and try again. |
