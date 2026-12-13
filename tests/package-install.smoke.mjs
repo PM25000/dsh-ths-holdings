@@ -1,8 +1,8 @@
 /** Rebuild, pack, install into a fresh directory, then exercise installed capabilities. */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, writeFile, copyFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access, mkdir, mkdtemp, readFile, writeFile, copyFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 const repo=fileURLToPath(new URL('..',import.meta.url))
 const manager=process.env.npm_execpath
@@ -15,7 +15,12 @@ function run(args,cwd=repo){
 }
 await mkdir(join(repo,'dist'),{recursive:true})
 const root=await mkdtemp(join(repo,'dist/packed-install-'))
+// A changed content hash must not leave old chunks in the published lib/*.js glob.
+const staleChunk = join(repo, 'lib', `component-stale-${basename(root)}.js`)
+await mkdir(join(repo, 'lib'), { recursive: true })
+await writeFile(staleChunk, '// obsolete build output\n', { flag: 'wx' })
 run(['run','build'])
+await assert.rejects(access(staleChunk), { code: 'ENOENT' })
 run(['pack','--pack-destination',root])
 const pkg=JSON.parse(await readFile(join(repo,'package.json'),'utf8'))
 const baseline = pkg.devDependencies['@deepseek-ai/dsh-tools']

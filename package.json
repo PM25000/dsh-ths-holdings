@@ -44,12 +44,12 @@
     }
   },
   "scripts": {
-    "clean": "rm -rf lib",
+    "clean": "node -e \"require('node:fs').rmSync('lib', { recursive: true, force: true })\"",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-transform-types --test tests/*.spec.ts",
     "test:browser": "node --experimental-transform-types tests/login-browser.smoke.ts",
     "test:desktop-compat": "npm run build && node tests/desktop-compat.smoke.cjs",
-    "build": "tsc --emitDeclarationOnly && tsdown",
+    "build": "node --run clean && tsc --emitDeclarationOnly && tsdown",
     "prepublishOnly": "pnpm run test && pnpm run typecheck && pnpm run build",
     "test:package": "node tests/package-install.smoke.mjs",
     "test:schedule": "node tests/run-schedule.smoke.mjs"
