@@ -7,7 +7,8 @@ export const SHARED_ENTRY_ID = 'ths-holdings-shared'
 export async function attachComponent(ctx: Context, component: Component, config?: Config | LiveConfig): Promise<HoldingsRuntime> {
   let entry = [...ctx.loader.entries()].find(row => row.options.id === SHARED_ENTRY_ID)
   if (!entry) {
-    const options = { id: SHARED_ENTRY_ID, name: 'dsh-ths-holdings', group: true }
+    // Cordis loader 1.2 requires every group to declare its child entries.
+    const options = { id: SHARED_ENTRY_ID, name: 'dsh-ths-holdings', group: true, config: [] }
     // Use the card's resolution tree, so its package-root client has one source.
     const card = [...ctx.loader.entries()].find(row => row.options.id === 'ths-holdings')
     const id = await (card ? card.parent.create(options) : ctx.loader.create(options))

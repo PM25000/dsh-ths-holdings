@@ -4,8 +4,23 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { apply as applyCard } from './card.ts'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { SourceLedger } from './mcp-ledger.ts'
-import { apply as mountHost, createSourceLedger, resolveConfig, type Config as HostConfig, type LiveConfig } from './host.ts'
-export { Config, ROUTE_PATH, type LiveConfig, type RouteStats } from './host.ts'
+import { apply as mountHost, createSourceLedger, resolveConfig, Config as CardConfig, type LiveConfig } from './host.ts'
+export { ROUTE_PATH, type LiveConfig, type RouteStats } from './host.ts'
+type HostConfig = CardConfig
+export type Config = HostConfig
+// The hidden client carrier uses the same module as the card. Loader 1.2
+// requires [] for this childless group. Keep the card schema intact because
+// volatile settings need fixed object paths and cannot sit under a union.
+const standard = CardConfig['~standard']
+export const Config = new Proxy(CardConfig, {
+  get(target, key, receiver) {
+    if (key !== '~standard') return Reflect.get(target, key, receiver)
+    return {
+      ...standard,
+      validate: (raw: unknown) => standard.validate(Array.isArray(raw) && raw.length === 0 ? {} : raw),
+    }
+  },
+})
 export const name = 'ths-holdings'
 export const inject = ['loader', 'webServer', 'credentials']
 export type Component = 'card' | 'skill'

@@ -14,6 +14,8 @@ const PLATFORM_MODULES = [
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-ui-layout/client',
   'react',
+  // The JSX runtime must match the host's React major (18 or 19).
+  'react/jsx-runtime',
 ]
 
 const CSS_VIRTUAL_PREFIX = '\0dsh-css:'
