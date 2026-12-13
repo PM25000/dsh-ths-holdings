@@ -1,6 +1,7 @@
 /** Opt-in integration test against an installed Desktop, isolated from the user's DSH home. */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createServer } = require('node:http');
@@ -41,6 +42,7 @@ const diagnosticRoot=path.join(root,'probe');
 fs.mkdirSync(diagnosticRoot);
 fs.writeFileSync(path.join(diagnosticRoot,'package.json'),JSON.stringify({name:'ths-compat-probe',private:true,type:'module'}));
 const diagnostic=path.join(diagnosticRoot,'model-probe.mjs');
+fs.copyFileSync(path.join(__dirname,'schedule-api.mjs'),path.join(diagnosticRoot,'schedule-api.mjs'));
 fs.writeFileSync(diagnostic, fs.readFileSync(path.join(__dirname,'desktop-probe.mjs'),'utf8').replace('__DSH_LLM_MODULE__',pathToFileURL(path.join(resources,'app.asar','dsh','node_modules','@deepseek-ai','dsh-llm','lib','index.js')).href));
 fs.appendFileSync(path.join(profile,'cordis.patch.yml'), '\n- insert:\n    - id: ths-compat-probe\n      name: ' + JSON.stringify(diagnostic.replaceAll('\\','/')) + '\n');
 
@@ -108,18 +110,24 @@ globalThis.fetch = (input, init) => {
   let stopPoll;
   let runtimeVersion;
   try {
+    // Desktop 0.3 receives a per-launch secret from its parent over private IPC.
+    let desktopSecret;
     const ready = await new Promise((resolve, reject) => {
       child.on('error', reject);
       child.once('exit', code => reject(new Error(`Desktop host exited (${code}): ${stderr}`)));
       child.on('message', m => {
         if (m.type === 'compat-runtime') runtimeVersion = m.version;
+        if (m.type === 'starting' && runtimeVersion?.startsWith('0.3.')) {
+          desktopSecret = randomBytes(32).toString('base64url');
+          child.send({ type: 'desktop-auth', secret: desktopSecret });
+        }
         if (m.type === 'ready') resolve(m);
         if (m.type === 'fatal') reject(new Error(m.message));
       });
     });
     assert.ok(runtimeVersion, 'The installed runtime reports its version');
-    const auth = await fetch(ready.url, { redirect: 'manual' });
-    const cookie = auth.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+    const cookie = desktopSecret ? 'dsh-desktop-session=' + desktopSecret :
+      (await fetch(ready.url, { redirect: 'manual' })).headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
     const origin = new URL(ready.url).origin;
     const request = (route, value) => fetch(origin + route, {
       ...(value === undefined ? {} : { method: 'POST', body: JSON.stringify(value) }),
@@ -201,6 +209,8 @@ globalThis.fetch = (input, init) => {
     if (scheduling.supported) {
       assert.equal(scheduling.coldSessionRestored,true);
       assert.equal(scheduling.timerDelivered,true);
+      assert.equal(scheduling.skillLoaded,true);
+      assert.equal(scheduling.positionsQueried,true);
       assert.equal(scheduling.reportPersisted,true);
     } else {
       assert(scheduling.missing?.includes('schedule'), JSON.stringify(scheduling));

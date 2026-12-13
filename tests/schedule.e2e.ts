@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { fixture } from './ledger-fixture.ts'
+import { scheduleReport } from './schedule-api.mjs'
 
 it('delivers a real timer, loads the bundled Skill, queries positions, and persists the resulting report', async () => {
   const source=process.env.DSH_SOURCE_ROOT!
+  const hostVersion=createRequire(join(source,'package.json'))('./package.json').version
   const requireDsh=createRequire(join(source,'apps/cli/package.json'))
   const {LlmAdapter,ToolCallId}=requireDsh('@deepseek-ai/dsh-llm')
   const {SessionId}=requireDsh('@deepseek-ai/dsh-session')
@@ -56,7 +58,7 @@ it('delivers a real timer, loads the bundled Skill, queries positions, and persi
     expect((await scaffold.ctx.skills.get('ths-portfolio-report'))?.name).toBe('ths-portfolio-report')
     await scaffold.ctx.sessionController.selectModel({sessionId:agent.id,provider:'ths-schedule-fixture',model:'fixture'})
     const settled=scaffold.whenTurnSettled(15000)
-    const record=await scaffold.ctx.schedule.create(agent.id,{title:'持仓报告测试',prompt:'使用 ths-portfolio-report 查询 portfolio_id=portfolio-0，生成持仓报告。',after_seconds:2})
+    const record=await scheduleReport(scaffold.ctx.schedule,agent.session.id,'持仓报告测试','使用 ths-portfolio-report 查询 portfolio_id=portfolio-0，生成持仓报告。')
     await scaffold.ctx.sessions.flush(agent.session)
     await handle.dispose()
     expect(scaffold.ctx.agents.get(agent.id)).toBeUndefined()
@@ -74,7 +76,10 @@ it('delivers a real timer, loads the bundled Skill, queries positions, and persi
     const catalog=await scaffold.ctx.schedule.catalog()
     const task=catalog.find((x: {id:string})=>x.id===record.id)
     expect(task?.lastDelivery).toBeTruthy()
-    await writeFile(join(repo,'dist/schedule-verification.json'),JSON.stringify({mode:'real-dsh-host-scripted-provider-synthetic-ledger',
-      hostCommit:'687f282e8625c6b8d11ff58211a90524be2e4317',coldSessionRestored:true,timerDelivered:true,skillLoaded:true,positionsQueried:true,reportPersisted:true,report},null,2)+'\n')
+    const evidence=JSON.stringify({mode:'real-dsh-host-scripted-provider-synthetic-ledger',
+      hostVersion,hostCommit:process.env.DSH_TEST_COMMIT || null,
+      coldSessionRestored:true,timerDelivered:true,skillLoaded:true,positionsQueried:true,reportPersisted:true,report},null,2)+'\n'
+    await writeFile(join(repo,'dist/schedule-verification.json'),evidence)
+    await writeFile(join(repo,'dist',`schedule-verification-${hostVersion}.json`),evidence)
   } finally {await scaffold.close();vi.unstubAllGlobals();vi.unstubAllEnvs()}
 })
