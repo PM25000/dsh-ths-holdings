@@ -777,6 +777,24 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     )
   }
 
+  const expired = !restoring && snapshot?.token_expired
+  const daily = snapshot?.source === 'mcp'
+  const status = restoring ? '正在恢复登录…'
+    : expired ? (daily ? '请授权 MCP' : '请更新 Cookie')
+    : snapshot === null ? (offline ? '暂时无法连接，请稍后重试' : '等待数据...')
+    : snapshot.error || (pnlUnavailable ? '盈亏暂无数据' : '')
+  const statusHint = expired
+    ? (daily ? '请在设置中检查同花顺 MCP 授权' : '登录已过期，请在设置中更新 Cookie')
+    : status
+  const time = snapshot?.updated_at && !pnlUnavailable ? formatTime(snapshot.updated_at) : ''
+  const stamp = daily
+    ? [snapshot.pnlStale && '上次', snapshot.quote_date, !status && 'MCP 暂无分时图'].filter(Boolean).join(' · ')
+    : time && `${snapshot?.pnlStale ? '上次' : '更新于'} ${time}`
+  const stampHint = daily
+    ? [snapshot.quote_date && `${snapshot.quote_date} 日度数据`, '官方 MCP 暂无分时图', time && `查询于 ${time}`].filter(Boolean).join(' · ')
+    : undefined
+  const indexStamp = snapshot?.indexStale ? `上次 ${formatTime(snapshot.indexTime)}` : ''
+
   return (
     <div className={css.card} ref={node => { cardRef.current = node }} style={cardStyle}>
       {/* The card is anchored to the bottom of the viewport, so the settings
@@ -814,19 +832,13 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
 
       {!unavailable && <MiniChart data={snapshot?.chart_data ?? []} last={pnl} />}
       <div className={css.row}>
-        <span className={css.label}>上证指数{snapshot?.indexStale && <small className={css.stale}> · 上次 {formatTime(snapshot.indexTime)}</small>}</span>
+        <span className={css.label} title={indexStamp || undefined}>上证指数{indexStamp && <small className={css.stale}> {indexStamp}</small>}</span>
         <span className={clsx(css.value, css.small, snapshot?.indexStale && css.stale, colorClass(sh) === 'up' && css.up, colorClass(sh) === 'down' && css.down)}>{indexUnavailable ? '--' : signed(sh)}</span>
       </div>
-      {!restoring && snapshot !== null && snapshot.token_expired && <div className={css.alert}>{snapshot.source === 'mcp' ? '请在设置中检查同花顺 MCP 授权' : 'Token 已过期，请更新 Cookie'}</div>}
-      {snapshot !== null && <div className={snapshot.error ? css.error : css.statusLine} role="status">
-        {restoring ? '正在恢复登录…' : snapshot.error}{snapshot.pnlStale && (snapshot.error || restoring ? ' · 显示上次盈亏' : '显示上次盈亏')}
-      </div>}
-      {snapshot?.source === 'mcp' && (
-        <div className={css.footer} title={snapshot.updated_at ? `查询于 ${formatTime(snapshot.updated_at)}` : undefined}>
-          {snapshot.pnlStale && '上次 · '}{snapshot.quote_date && `${snapshot.quote_date} 日度数据 · `}官方 MCP 暂无分时图
-        </div>
-      )}
-      {snapshot?.source !== 'mcp' && <div className={css.footer}>{snapshot === null ? (offline ? '暂时无法连接，请稍后重试' : '等待数据...') : pnlUnavailable ? '盈亏暂无数据' : `更新于 ${formatTime(snapshot.updated_at)}`}</div>}
+      <div className={css.footer}>
+        {stamp && <span className={css.stamp} title={stampHint}>{stamp}</span>}
+        <span role="status" className={expired ? css.alert : undefined} title={statusHint || undefined}>{status}</span>
+      </div>
     </div>
   )
 }

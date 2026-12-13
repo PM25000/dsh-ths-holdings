@@ -99,9 +99,24 @@
 /* The card sits at the bottom of the viewport, so the panel opens above the
    readout and closes downward with a bottom border and bottom padding. */
 .card .settings {
+  /* Let the readout size the card, even with long controls or portfolio names. */
+  contain: inline-size;
+  /* Keep the scrollbar inside the panel so it cannot widen the whole card. */
+  overflow-y: auto;
   border-bottom: 1px solid rgba(255, 255, 255, 0.15);
   margin-bottom: 6px;
   padding-bottom: 10px;
+}
+
+/* In very short windows, scroll the whole card so the settings stay usable. */
+@media (max-height: 340px) {
+  .card:not(.collapsed) {
+    scrollbar-gutter: stable;
+  }
+
+  .card .settings {
+    overflow: visible;
+  }
 }
 
 .sourcePanel {
@@ -258,13 +273,17 @@
 }
 
 .row {
+  contain: inline-size;
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 16px;
+  gap: 6px;
 }
 
 .label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 13px;
   opacity: 0.7;
 }
@@ -306,6 +325,11 @@
   color: #22c55e;
 }
 
+.chart,
+.chartPending {
+  flex-shrink: 0;
+}
+
 .chart {
   display: block;
   width: 100%;
@@ -313,12 +337,10 @@
 }
 
 .alert {
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: rgba(239, 68, 68, 0.85);
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #b4232e;
   color: #fff;
-  font-size: 12px;
-  text-align: center;
 }
 
 .error {
@@ -326,10 +348,31 @@
   opacity: 0.8;
 }
 
+/* Keep poll messages and timestamps on one line without resizing a pinned card. */
 .footer {
+  contain: inline-size;
+  display: flex;
+  justify-content: flex-start;
+  flex: none;
+  min-height: 15px;
+  line-height: 15px;
   font-size: 11px;
+}
+
+.footer > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stamp + span:not(:empty) {
+  margin-left: 8px;
+}
+
+.stamp {
+  flex: none;
+  max-width: 100%;
   opacity: 0.55;
-  text-align: center;
 }
 
 .settingsHeader {
@@ -387,19 +430,6 @@
   height: 48px;
   font-size: 11px;
   opacity: 0.55;
-}
-
-/*
- * The live status line ("正在自动更新登录令牌…") comes and goes with each poll.
- * Reserving its height keeps the card's total height constant, so the clamp
- * that keeps a dragged card on screen has nothing to react to and the card
- * stays where the user put it instead of stepping up and back down.
- */
-.statusLine {
-  min-height: 15px;
-  line-height: 15px;
-  font-size: 11px;
-  opacity: 0.6;
 }
 
 .autoBtn {

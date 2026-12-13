@@ -154,7 +154,10 @@ async function card(t: TestContext, options: {
       assert.equal(button.props.disabled, false)
       button.props.onClick()
     }),
-    footer: () => renderer.root.findByProps({ className: 'footer' }).children.join(''),
+    footer: () => renderer.root.findByProps({ className: 'footer' }).findByProps({ className: 'stamp' }).children.join(''),
+    footerStatus: () => renderer.root.findByProps({ className: 'footer' }).findByProps({ role: 'status' }).children.join(''),
+    cardRows: () => renderer.toJSON().children.length,
+    recover: (recovering: boolean) => act(async () => { renderer.update(React.createElement(module.exports.StockPnlCard, { ...props, recovering })) }),
     poll: () => act(async () => { const pending = [...timeouts.values()]; timeouts.clear(); for (const callback of pending) callback() }),
     text: () => JSON.stringify(renderer.toJSON()),
     pnlParts: () => renderer.root.findAllByType('span')
@@ -166,17 +169,6 @@ async function card(t: TestContext, options: {
         .filter(node => node.props.className?.split(' ').includes('small'))
       return spans.map(node => node.children.map(child => typeof child === 'string' ? child : '').join('')).join('|')
     },
-    /**
-     * How many status-line elements exist.
-     *
-     * The line is always rendered so its height is reserved; a count that
-     * changes with the poll result means the card's height changes too, which
-     * is what made the on-screen clamp step a dragged card up and down.
-     */
-    statusLineCount: () => renderer.root.findAllByType('div')
-      .filter(node => typeof node.props.className === 'string'
-        && (node.props.className.includes('statusLine') || node.props.className.includes('error')))
-      .length,
     collapse: () => act(async () => { renderer.root.findByProps({ 'aria-label': '收起今日盈亏' }).props.onClick() }),
     expand: () => act(async () => { renderer.root.findByProps({ 'aria-label': '展开今日盈亏' }).props.onClick() }),
     setCardHeight: (height: number) => { cardBox.offsetHeight = height },
@@ -243,7 +235,8 @@ describe('P&L presentation in expanded and collapsed cards', () => {
       sh_pct: 0, index_unavailable: true, chart_data: [], updated_at: '2026-12-10T08:20:00Z', error: '', token_expired: false, poll_ms: 20_000 }))
     await h.poll()
     assert.deepEqual(h.pnlParts(), ['¥-25.00', '(-0.25%)'])
-    assert.equal(h.footer(), '2026-12-10 日度数据 · 官方 MCP 暂无分时图')
+    assert.equal(h.footer(), '2026-12-10 · MCP 暂无分时图')
+    assert.match(h.text(), /2026-12-10 日度数据 · 官方 MCP 暂无分时图 · 查询于/)
     assert.doesNotMatch(h.text(), /polyline|显示上次数据/)
   })
 
@@ -576,7 +569,7 @@ describe('portfolio selection in settings', () => {
     await h.poll()
 
     assert.deepEqual(h.pnlParts(), shown, 'a refresh in flight must not blank the values')
-    assert.equal(h.footer().startsWith('更新于'), true, 'the footer keeps the last real time')
+    assert.match(h.footer(), /^上次 /)
     assert(h.text().includes('正在自动更新登录令牌'), 'the status is still reported')
   })
 
@@ -614,22 +607,40 @@ describe('portfolio selection in settings', () => {
     assert(!h.text().includes('等待数据'))
   })
 
-  it('reserves the status line so the card does not change height', async t => {
-    // The status line appears on every poll that reports a token refresh, and
-    // it used to be added and removed from the tree. Because the card is
-    // clamped to stay on screen, that height change pushed a dragged card up
-    // and then let it drop back — the "上移一小段" the user saw.
+  it('shares one footer across login recovery, stale quotes and fresh polls', async t => {
     const h = await card(t, { pct: 2.5 })
-    const idle = h.statusLineCount()
-    assert.ok(idle > 0, 'the status line is present even with no message')
+    const fresh = h.footer()
+    assert.match(fresh, /^更新于 /)
+    assert.equal(h.footerStatus(), '')
+    assert.equal(h.cardRows(), 3, 'header, index and footer with no chart')
+
+    await h.recover(true)
+    assert.equal(h.footerStatus(), '正在恢复登录…')
+    assert.equal(h.footer(), fresh)
+    assert.equal(h.cardRows(), 3)
+    await h.recover(false)
 
     h.host.snapshotError = '正在自动更新登录令牌…'
     await h.poll()
-    assert.equal(h.statusLineCount(), idle, 'showing a message must not add a line')
+    assert.equal(h.footerStatus(), h.host.snapshotError)
+    assert.equal(h.footer(), fresh.replace('更新于', '上次'))
+    assert.equal(h.cardRows(), 3)
 
     h.host.snapshotError = ''
     await h.poll()
-    assert.equal(h.statusLineCount(), idle, 'clearing the message must not remove a line')
+    assert.equal(h.footerStatus(), '')
+    assert.equal(h.footer(), fresh)
+    assert.equal(h.cardRows(), 3)
+  })
+
+  it('keeps the sign-in warning and last successful time in the footer', async t => {
+    const h = await card(t)
+    const fresh = h.footer()
+    h.snapshots.push(Promise.resolve({ scope: 'one', token_expired: true, error: '认证失败' }))
+    await h.poll()
+    assert.match(h.footerStatus(), /更新 Cookie/)
+    assert.equal(h.footer(), fresh.replace('更新于', '上次'))
+    assert.equal(h.cardRows(), 3)
   })
 
   it('keeps the picker usable and announces a refresh instead of greying it', async t => {
@@ -691,7 +702,7 @@ describe('previous successful card values during temporary failure', () => {
     const before = h.pnlParts(), updated = h.footer()
     h.host.snapshotError = '数据暂时无法获取，稍后自动重试'; h.host.snapshotTime = '2026-09-23T01:00:00Z'
     await h.poll(); await h.poll()
-    assert.deepEqual(h.pnlParts(), before); assert.equal(h.footer(), updated); assert(!h.text().includes('403'))
+    assert.deepEqual(h.pnlParts(), before); assert.equal(h.footer(), updated.replace('更新于', '上次')); assert(!h.text().includes('403'))
     await h.collapse(); assert.deepEqual(h.pnlParts(), before); await h.expand()
     h.host.snapshotError = ''; h.host.indexUnavailable = true; await h.poll()
     assert.deepEqual(h.pnlParts(), before); assert.notEqual(h.footer(), updated)
@@ -880,12 +891,12 @@ describe('immediate data update in settings', () => {
     h.host.snapshotError = '数据暂时无法获取，稍后自动重试'
     await h.click('立即更新数据')
     assert.deepEqual(h.pnlParts(), before)
-    assert.equal(h.footer(), previousTime)
+    assert.equal(h.footer(), previousTime.replace('更新于', '上次'))
     assert.equal(h.updateButton().props.disabled, false)
     h.host.snapshotOffline = true
     await h.click('立即更新数据')
     assert.deepEqual(h.pnlParts(), before)
-    assert.equal(h.footer(), previousTime)
+    assert.equal(h.footer(), previousTime.replace('更新于', '上次'))
     assert.equal(h.updateButton().props.disabled, false)
   })
 })
