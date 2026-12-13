@@ -97,17 +97,12 @@ jobs:
     if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
     needs: pack
     runs-on: ubuntu-24.04
-    # NOTE: intentionally no `environment:` mapping here. The job reads the
-    # repo-level NPM_TOKEN secret if present; an `environment:` mapping would
-    # silently fall back to that environment's own (absent) secret value.
-    # Since the npm account now uses trusted publishing (GitHub OIDC), the
-    # publish works with no token at all — NODE_AUTH_TOKEN is only a fallback.
     concurrency:
       group: Release-publish
       cancel-in-progress: false
     permissions:
       contents: read
-      id-token: write    # npm provenance (sigstore OIDC signing)
+      id-token: write    # npm trusted publishing and provenance
     steps:
       - uses: actions/setup-node@v6
         with:
@@ -119,20 +114,8 @@ jobs:
           name: npm-tarball
           path: dist
 
-      - name: Publish tarball (provenance)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        # --provenance signs the release with sigstore using the GitHub OIDC
-        # id token; the npm account maps this repository via trusted publishing,
-        # so the publish authenticates through OIDC and does not require
-        # NODE_AUTH_TOKEN. The token (when set) remains a compatibility fallback.
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "(no NPM_TOKEN secret — using npm trusted publishing / OIDC)"
-          else
-            npm whoami
-          fi
-          npm publish ./dist/*.tgz --provenance --access public
+      - name: Publish to npm via OIDC
+        run: npm publish ./dist/*.tgz --provenance --access public
 
   release:
     name: GitHub Release with tarball
