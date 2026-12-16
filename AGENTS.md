@@ -74,6 +74,10 @@
 
 ## 文档、提交和发布
 
+- 核对 Awesome DSH Plugin 收录信息时，以[上游条目](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/data/plugins/PM25000__dsh-ths-holdings.yml)和[贡献指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)为准。更新时只改该 YAML，合并后上游自动生成双语 README。描述应区分读取账本与券商实时同步，兼顾悬浮卡片和持仓报告 Skill，提及分时图时注明仅限 Cookie 模式。
+- DSH 已安装插件共用 `assets/icon.png`（256 × 256，最大 256 KiB）。`package.json` 顶层 `icon` 供组合包和卡片使用，Skill 通过 `exports["./skill/icon"]` 单独解析。保留 `./package.json` 导出和 PNG 打包规则。安装测试用 `readPluginMeta` 核对两个入口，Desktop 测试核对组合包和两个组件行返回的图片。
+- Awesome 条目的可选 `icon` 写入 `plugins.json`，供 dsh-market 等客户端使用。核对展示时看 dsh-market 卡片作者名旁的 16 像素圆形图标，Awesome 官网列表和详情页标题不显示该字段。
+- 替换图标时检查 16、24 和 32 像素预览，用 `npm pack --dry-run --ignore-scripts` 核对打包清单。Awesome 条目的 `icon` 使用 [master 上的 PNG](https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/assets/icon.png)。先推送插件图标，再匿名下载并比对 SHA-256，确认一致后提交收录更新。路径不变时无需为换图单独修改条目。
 - 用户可见行为变化时，检查中英文 README 和 FAQ，按文首规则取得用户确认后再同步修改。按实际影响更新 `src/client/locales.ts` 和 `locale/`。登录说明推荐 Cookie，官方 MCP 为可选方式。修改图片时确认 GitHub 和 npm 包中的引用都可用。
 - 提交前核对差异，按主题拆分，只纳入本次改动。按用户指定的阶段停下，提交、推送、合并和发布分别处理。日常维护无需升版或打标签。推送前核对远端分支和待推送提交，使用 `--no-follow-tags` 避免随分支推送版本标签。
 - 按近期版本流程准备发布时，先查已有 Issue 和 PR，避免重复创建。用关联 Issue 的草稿 PR 汇总变更、兼容范围和验收结果，合并前核对最新提交的 CI 与未解决意见。

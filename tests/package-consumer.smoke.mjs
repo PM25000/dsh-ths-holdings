@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
+import { evaluatePluginCompatibility, readPluginMeta } from '@deepseek-ai/dsh-app-boot'
 import Tools from '@deepseek-ai/dsh-tools'
 import Skills from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -70,6 +70,13 @@ globalThis.fetch=async (url,init)=>{
   return Response.json({error_code:'0',ex_data})
 }
 const packageRoot=new URL('../',import.meta.resolve('dsh-ths-holdings'))
+const icon = await readFile(new URL('assets/icon.png', packageRoot))
+const expectedIcon = 'data:image/png;base64,' + icon.toString('base64')
+for (const name of ['dsh-ths-holdings', 'dsh-ths-holdings/skill']) {
+  const meta = readPluginMeta(name, import.meta.url)
+  assert.equal(meta?.error, undefined)
+  assert(meta?.icon === expectedIcon, `Expected the installed icon for ${name} on DSH ${version}`)
+}
 // The installed package must include the SVG and both READMEs must embed its public URL.
 const chartPath = 'assets/npm-download-history.svg'
 const chartUrl = 'https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/' + chartPath

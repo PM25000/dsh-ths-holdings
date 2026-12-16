@@ -184,6 +184,10 @@ globalThis.fetch = (input, init) => {
     const bundle = await json('/api/ths-compat/bundle');
     assert.equal(bundle.meta.title.zh, '同花顺持仓插件', 'Plugin list and details use the bundle display name');
     assert.equal(bundle.rows.length, 2, 'Only the two feature rows have switches');
+    const expectedIcon = 'data:image/png;base64,' + fs.readFileSync(path.join(repo, 'assets', 'icon.png'), 'base64');
+    for (const item of [bundle, ...bundle.rows]) {
+      assert(item.meta?.icon === expectedIcon, `Missing or incorrect icon for ${item.name}`);
+    }
     assert.deepEqual(bundle.rows.map(row=>row.meta.title.zh).sort(), ['持仓报告 Skill', '同花顺持仓插件'].sort());
     const onlySkill = await json('/api/ths-compat/components/card/off');
     assert.deepEqual({ card: onlySkill.state.card, skill: onlySkill.state.skill }, { card: false, skill: true });
