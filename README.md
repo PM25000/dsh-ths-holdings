@@ -15,9 +15,13 @@ The **Tonghuashun holdings plugin** for [DeepSeek Harness](https://github.com/de
 We recommend **Cookie sign-in** for intraday charts on the card and daily P&L by stock in reports. You can also use **official Tonghuashun MCP authorization** without a Cookie.
 
 > [!IMPORTANT]
-> **Upgrade to plugin 0.4.0 or later.** A change to the Tonghuashun investment ledger API prevents older versions from fetching data reliably. If holdings queries fail or P&L stops refreshing, check your plugin version first.
+> **Upgrade to plugin 0.4.0 or later.** A change to the Tonghuashun investment ledger API prevents versions before 0.4.0 from fetching data reliably. If holdings queries fail or P&L stops refreshing, check your plugin version first.
 >
-> - **Desktop** — Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.4.0**. If your version of DSH has no update option, uninstall the old plugin, then use **Add plugin** to install `dsh-ths-holdings@0.4.0`.
+> **On DSH 0.3.x starting with 0.3.0-rc.1, we recommend upgrading to plugin 0.5.0.** Its HTTP endpoints require an authenticated DSH owner session.
+>
+> **On DSH 0.2.x, upgrade to plugin 0.4.0 or keep it if already installed.** This version lacks DSH route admission, so use it only in a trusted environment and keep it off the public internet. If you cannot upgrade DSH yet, follow these steps to install 0.4.0.
+>
+> - **Desktop** — Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.4.0**. If this option is unavailable, uninstall the old plugin, then use **Add plugin** to install `dsh-ths-holdings@0.4.0`.
 > - **Web** — Run `dsh plugin --profile web add dsh-ths-holdings@0.4.0` on the computer running DSH.
 >
 > Fully quit and restart DSH after upgrading. Check your account and portfolio. If you use the card, open ⚙ and click **立即更新数据** (Refresh now).
@@ -30,27 +34,24 @@ We recommend **Cookie sign-in** for intraday charts on the card and daily P&L by
 
 ## Version compatibility
 
-**If you use DSH 0.2.x, you only need to update the plugin.** The same **0.4.0** package supports DSH **0.2.x** and **[0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)** without a compatibility exemption. Tested on 0.2.1-rc.2, 0.2.2-rc.5 and 0.3.0-rc.1.
+| DSH version | Plugin version | Test coverage |
+| --- | --- | --- |
+| 0.3.x starting with 0.3.0-rc.1 | 0.5.0 | Packed installation tests on 0.3.0-rc.1, rc.2 and rc.3. Web and Desktop integration tests on 0.3.0-rc.1. |
+| 0.2.x | Stay on 0.4.0 | Previously tested on 0.2.1-rc.2 and 0.2.2-rc.5. |
 
-## Installation
+If you supply your own Node.js runtime for plugin 0.5.0, use a version matching `^24.22.3 || >=26.13.1`. Do not use a compatibility exemption to run plugin 0.5.0 on an older DSH host.
+
+## Installation and upgrades
 
 Desktop and Web manage their plugins separately. Install the plugin where you use it.
 
-### Desktop
-
-1. Select **Plugins** in the sidebar, click **Add plugin** and enter `dsh-ths-holdings`.
-2. Confirm that you trust the plugin, click **Install**, then **Enable now**.
-3. If prompted, fully quit Desktop and reopen it.
+- **Desktop** Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.5.0**. For a new installation, enter `dsh-ths-holdings@0.5.0` in **Add plugin**. Confirm that you trust the plugin, click **Install**, then **Enable now**. If prompted, fully quit Desktop and reopen it.
+- **Web** Run `dsh plugin --profile web add dsh-ths-holdings@0.5.0` on the computer hosting DSH.
+- **DSH 0.2.x** Keep your existing 0.4.0 installation. To reinstall, enter `dsh-ths-holdings@0.4.0` on Desktop or run `dsh plugin --profile web add dsh-ths-holdings@0.4.0` for Web.
 
 If you installed by package name and the plugin page has a **Versions** section, select **Check again** to look for updates. See the [DSH plugin update guide](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/client/ui-plugin-manager/README.md#updating-a-bundle).
 
-### Web
-
-Run this command on the computer hosting DSH, then restart `dsh web` and refresh the page.
-
-```sh
-dsh plugin --profile web add dsh-ths-holdings
-```
+Fully quit and restart DSH after upgrading. On Web, restart `dsh web` and reload the page. Check your Tonghuashun account and portfolio, then open the card settings and click **立即更新数据** (Refresh now).
 
 ## Usage
 
@@ -115,9 +116,10 @@ Ask the assistant to confirm the portfolio name and next run time. Check the por
 ## FAQ / Troubleshooting
 
 | Question or message | What to do |
-|---|---|
-| Holdings and P&L stop updating | Check that the plugin is **0.4.0 or later**. Fully quit and restart DSH, then verify your sign-in and selected portfolio. |
-| DSH shows “Some plugins could not sync on this page” or `ReactCurrentOwner` after an upgrade | Update the plugin to **0.4.0 or later** and select **Retry this page**. If the error persists, fully quit and restart DSH. |
+| --- | --- |
+| Holdings and P&L stop updating | A Tonghuashun API change affects plugin versions before 0.4.0. Choose the version in the table above, restart DSH and check your sign-in and portfolio. |
+| Plugins fail to sync or DSH reports `ReactCurrentOwner` after an upgrade | Install the compatible plugin version above, restart DSH and reload the page. |
+| A plugin endpoint returns 401 or 403 | For 401, reconnect to DSH. For 403, check that you are signed in as the DSH owner and use the controls on the same DSH site. Once access is restored, check your Tonghuashun account if the card still asks you to sign in. |
 | The card says “请配置 Cookie”. Do I need to copy a Cookie? | No. Open ⚙ on the card, click **自动获取 Cookie** and sign in. You can also use official MCP without a Cookie. |
 | The card says “请更新 Cookie” or settings show “Cookie 无效” | Open **⚙** on the card, click **自动获取 Cookie** or **重新自动获取 Cookie**, and sign in again in the browser window. Check the selected portfolio afterward. |
 | The card says “请授权 MCP” or settings show “需重新授权” | Open **⚙** on the card and click **检查官方 MCP 授权**. If **打开同花顺授权页** appears, open the link on the computer running DSH and authorize access. |

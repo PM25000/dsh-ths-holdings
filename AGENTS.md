@@ -17,6 +17,7 @@
 | --- | --- |
 | 组件注册、启停和共享服务 | `cordis.patch.yml`、`src/index.ts`、`src/component.ts`、`src/card.ts`、`src/skill.ts` |
 | 宿主路由、登录和账本选择 | `src/host.ts`、`src/settings.ts`、`src/acquire.ts`、`src/mcp-auth.ts` |
+| HTTP 路由准入、方法与组件推送 | `src/routes.ts`、`src/host.ts`、`src/index.ts`、`tests/package-consumer.smoke.mjs` |
 | Cookie 请求、卡片行情和持仓 | `src/transport.ts`、`src/fetch.ts`、`src/ledger.ts` |
 | 数据源选择和官方 MCP | `src/mcp-ledger.ts` 中的 `SourceLedger`、`src/mcp-transport.ts` |
 | 卡片、轮询和设置页 | `src/client/StockPnlCard.tsx`、`src/client/useCardPolling.ts`、`src/client/components.tsx`、`src/client/Preferences.tsx` |
@@ -30,9 +31,13 @@
 - 调整加载器时保留共享组的 `config: []` 兼容处理和卡片设置的固定字段路径。检查 `src/index.ts` 的配置校验与 `src/component.ts` 的创建逻辑。
 - `tsdown.config.ts` 分别生成 Node ESM 和由宿主加载的浏览器 CJS。保持 `react` 与 `react/jsx-runtime` 由宿主一起提供，避免 React 18/19 混用导致 `ReactCurrentOwner` 错误。
 - 扩展兼容范围时一起核对 `package.json` 的导出、peer 依赖、`pnpm-lock.yaml`、安装测试的宿主矩阵和双语 README。开发依赖只代表基线宿主。
+- 调整最低兼容版本时，核对双语 README 的 `[!IMPORTANT]`、兼容表、安装命令及 FAQ。保留同花顺接口变更导致的 0.4.0 升级提示和旧版 DSH 的安装步骤。桌面端和网页端均按 DSH 版本指定插件版本，区分 DSH 会话权限与同花顺登录问题。拟改文案仍须先交用户审核。
+- 插件 0.5.0 要求 DSH `>=0.3.0-rc.1 <0.4.0-0`。显式 `engines.dsh` 优先于 DSH peer 范围，`>=0.3.0` 会排除 `0.3.0-rc.*`。用 `evaluatePluginCompatibility` 检查不支持的版本，再验证支持版本的实际安装和路由准入。DSH 0.2 用户暂时保留 `dsh-ths-holdings@0.4.0` 时，应明确旧版缺少原生路由准入，仅在受信环境中使用。
 
 ## 登录、切换账号与请求恢复
 
+- 全部插件 HTTP 路由（含组件 SSE）经 `registerOwnerRoute` 注册，显式要求 `auth: 'required'`，只接受宿主传入的存活 owner Peer。缺少身份时拒绝请求，禁止绕过准入。SSE 随 Peer 失效或连接关闭释放。独立的 MCP 回调保留回环监听、state 和 PKCE 校验。
+- 查询与 SSE 用 GET。自动登录启动、立即检查、取消以及其他设置和授权操作用 JSON POST，保留跨站检查。新增路由时补充安装测试的路径清单，并验证被拒绝的请求不会读取账本、写入凭据、启动浏览器或建立订阅。
 - 凭据由宿主管理。日志、样例、截图、开发对话和提交中不得包含真实 Cookie、令牌、授权码、私人持仓或未经脱敏的上游响应。设置接口只接受预设凭据项，不向前端回传已保存的凭据。
 - Cookie 与 MCP 分别记住账本。切回 Cookie 保留 MCP 授权。确认清除时只清除相应数据源的本机凭据和选择，不声称撤销了服务端授权。
 - 换账号后重新校验账本归属。优先使用明确指定的 `portfolio_id`，其次使用有效的已保存选择。无选择时仅可自动使用唯一账本，多账本返回 `PORTFOLIO_REQUIRED`。指定账本失效时不能改查其他账本。
@@ -57,7 +62,7 @@
 
 在仓库根目录运行。优先使用 Node 24，版本范围和 pnpm 版本见 `package.json` 的 `engines` 与 `packageManager`。新环境按 CI 执行 `pnpm install --frozen-lockfile --trust-lockfile`。沿用 TypeScript 严格检查和显式的本地导入扩展名，遵循 `.gitattributes`。
 
-代码改动先跑 `pnpm typecheck` 和 `pnpm test`。后者只匹配 `tests/*.spec.ts`。单文件复现可用 `node --experimental-transform-types --test tests/client-login.spec.ts`。仅改文档时核对路径、命令和实际行为。
+代码改动先跑 `pnpm typecheck` 和 `pnpm test`。后者只匹配 `tests/*.spec.ts`。单文件复现可用 `node --import tsx --test tests/client-login.spec.ts`。仅改文档时核对路径、命令和实际行为。
 
 | 改动范围 | 补充验证 |
 | --- | --- |
@@ -69,19 +74,21 @@
 | 定时报告 | 先 `pnpm build`，将 `DSH_SOURCE_ROOT` 指向已构建的 DSH 源码目录，再运行 `pnpm test:schedule`。核对工具调用和最终保存的报告，仅收到投递回执还不够。 |
 
 - `pnpm build` 会先清理 `lib/`。不要并行运行会清理同一输出目录的构建或集成测试。不要手改或提交 `lib/`、`dist/`、本地包和测试配置目录。
+- 打包测试在 `dist/` 下用 `pnpm install --ignore-workspace` 独立安装，避免主项目的工作区配置影响验证。Windows 上的 Node 26 在该测试目录使用 `hoisted` 布局，避免目录联接导致 jsdom 的间接依赖无法解析。Node 24 和 Linux CI 保留默认布局。
 - 若已有依赖且 pnpm 意外要求删除并重装 `node_modules`，先检查环境。可用 `npm run typecheck` 和 `npm test` 调用相同脚本，不要强制清空依赖。安装包测试仍通过 pnpm 运行。
 - 汇报时列出实际宿主版本、测试范围和未验证项。分开说明模拟账本、打包安装、已安装 Desktop 和真实账号验收。不要用用户日常配置做故障注入。
 
 ## 文档、提交和发布
 
 - 核对 Awesome DSH Plugin 收录信息时，以[上游条目](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/data/plugins/PM25000__dsh-ths-holdings.yml)和[贡献指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)为准。更新时只改该 YAML，合并后上游自动生成双语 README。描述应区分读取账本与券商实时同步，兼顾悬浮卡片和持仓报告 Skill，提及分时图时注明仅限 Cookie 模式。
+- 申请移除 HTTP 路由提示前，按 [Awesome 路由迁移指南](https://awesome-dsh-plugin.com/guides/dsh-route-admission-and-023-migration/) 核对实际安装来源。确认 npm `latest` 已包含宿主版本限制和全路由准入修复再提收录 PR。
 - DSH 已安装插件共用 `assets/icon.png`（256 × 256，最大 256 KiB）。`package.json` 顶层 `icon` 供组合包和卡片使用，Skill 通过 `exports["./skill/icon"]` 单独解析。保留 `./package.json` 导出和 PNG 打包规则。安装测试用 `readPluginMeta` 核对两个入口，Desktop 测试核对组合包和两个组件行返回的图片。
 - Awesome 条目的可选 `icon` 写入 `plugins.json`，供 dsh-market 等客户端使用。核对展示时看 dsh-market 卡片作者名旁的 16 像素圆形图标，Awesome 官网列表和详情页标题不显示该字段。
 - 替换图标时检查 16、24 和 32 像素预览，用 `npm pack --dry-run --ignore-scripts` 核对打包清单。Awesome 条目的 `icon` 使用 [master 上的 PNG](https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/assets/icon.png)。先推送插件图标，再匿名下载并比对 SHA-256，确认一致后提交收录更新。路径不变时无需为换图单独修改条目。
-- 用户可见行为变化时，检查中英文 README 和 FAQ，按文首规则取得用户确认后再同步修改。按实际影响更新 `src/client/locales.ts` 和 `locale/`。登录说明推荐 Cookie，官方 MCP 为可选方式。修改图片时确认 GitHub 和 npm 包中的引用都可用。
+- 用户可见行为变化时，检查中英文 README 和 FAQ，按文首规则取得用户确认后再同步修改。用 `dsh plugin --help` 核对安装语法，`add` 后的参数会转交 pnpm。按实际影响更新 `src/client/locales.ts` 和 `locale/`。登录说明推荐 Cookie，官方 MCP 为可选方式。修改图片时确认 GitHub 和 npm 包中的引用都可用。
 - 提交前核对差异，按主题拆分，只纳入本次改动。按用户指定的阶段停下，提交、推送、合并和发布分别处理。日常维护无需升版或打标签。推送前核对远端分支和待推送提交，使用 `--no-follow-tags` 避免随分支推送版本标签。
-- 按近期版本流程准备发布时，先查已有 Issue 和 PR，避免重复创建。用关联 Issue 的草稿 PR 汇总变更、兼容范围和验收结果，合并前核对最新提交的 CI 与未解决意见。
+- 按近期版本流程准备发布时，先查已有 Issue 和 PR，避免重复创建。用关联 Issue 的草稿 PR 汇总变更、兼容范围和验收结果。审核时对照远端最新提交核对 CI、普通评论和未解决的行内讨论。作者自审记录与其他维护者的批准分开报告。
 - 准备版本时同步 `package.json` 与 `src/mcp-transport.ts` 的 `clientInfo.version`。在打标签前将中文说明放入对应提交的 `docs/releases/v<版本>.md`，缺失或空文件时由 GitHub 自动生成。
-- `.github/workflows/ci.yml` 验证 PR 和 `master` 推送。Node 22 测基线，Node 24 测全部宿主，矩阵见 `tests/package-install.smoke.mjs`。
+- `.github/workflows/ci.yml` 验证 PR 和 `master` 推送。Node 24 测 DSH 0.3.0-rc.1、rc.2、rc.3，Node 26 测基线 rc.1，矩阵见 `tests/package-install.smoke.mjs`。
 - `.github/workflows/publish.yml` 校验标签与包版本完全一致。推送对应的 `v<版本>` 标签后，通过 OIDC 将构建好的包发布到 npm，成功后才创建附带同一安装包的 GitHub Release。保留 OIDC 单一发布方式。
 - 手动运行发布工作流默认只打包。只有在匹配标签上显式勾选发布才会发布 npm，手动运行不会创建 GitHub Release。发布后分别核对 npm 版本、安装包和 GitHub Release。
