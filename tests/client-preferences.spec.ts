@@ -10,6 +10,7 @@ import type { ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/cli
 import type { CardPreferences } from '../src/preferences.ts'
 
 const { act } = TestRenderer
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const sources = new Map(await Promise.all(['Preferences', 'StockPnlCard', 'components', 'useCardPolling'].map(async name => {
   const url = new URL(`../src/client/${name}.${name === 'useCardPolling' ? 'ts' : 'tsx'}`, import.meta.url)
   return [name, { url, compiled: ts.transpileModule(await readFile(url, 'utf8'), {

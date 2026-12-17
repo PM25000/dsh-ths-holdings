@@ -8,10 +8,9 @@
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
@@ -160,7 +159,9 @@ afterEach(async () => {
 
 /** Boot the node half plus a webserver and credentials provider through the real Loader. */
 async function loadComposition(): Promise<number> {
-  root = await mkdtemp(join(tmpdir(), 'dsh-stock-pnl-loader-'))
+  const dist = fileURLToPath(new URL('../dist/', import.meta.url))
+  await mkdir(dist, { recursive: true })
+  root = await mkdtemp(join(dist, 'dsh-stock-pnl-loader-'))
 
   ledgerCookie = ''
   ledgerServer = createServer((req, res) => {
@@ -269,8 +270,30 @@ describe('verifyCookie', () => {
 })
 
 describe('real Loader composition', () => {
+  it('denies requests before ledger access without admission or owner privileges', async () => {
+    const port = await loadComposition()
+    const url = `http://127.0.0.1:${port}/api/stock-pnl`
+    assert.equal((await fetch(url)).status, 503)
+    const controller = new AbortController()
+    const peer = { principal: { kind: 'guest' }, signal: controller.signal }
+    context!.on('webserver/authorize', () => ({ kind: 'allow', peer: peer as never }))
+    assert.equal((await fetch(url)).status, 403)
+    assert.equal((await fetch(url + '/components')).status, 403)
+    peer.principal.kind = 'owner'
+    const stream = await fetch(url + '/components', { signal: AbortSignal.timeout(5000) })
+    assert.equal(stream.status, 200)
+    const reader = stream.body!.getReader()
+    assert.equal((await reader.read()).done, false)
+    controller.abort()
+    assert.equal((await reader.read()).done, true)
+    assert.equal((await fetch(url)).status, 401)
+    assert.equal(ledgerCookie, '')
+  })
+
   it('serves /api/stock-pnl with the Cookie, and unknown routes 404', { timeout: 60_000 }, async () => {
     const port = await loadComposition()
+    const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    context!.on('webserver/authorize', () => ({ kind: 'allow', peer: peer as never }))
 
     const response = await fetch(`http://127.0.0.1:${String(port)}/api/stock-pnl`)
     assert.equal(response.status, 200)

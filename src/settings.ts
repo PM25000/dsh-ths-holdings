@@ -11,25 +11,6 @@ export function settingHandler(ctx: Context, ref: string, cookie: boolean, save?
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify(error ? { error } : { saved: true }))
     }
-    if (req.method !== 'POST') {
-      res.setHeader('Allow', 'POST')
-      reply(405, '请使用 POST 保存设置')
-      return
-    }
-    // JSON-only, no CORS, and explicit browser-origin checks prevent cross-site writes.
-    let foreignOrigin = false
-    if (req.headers.origin !== undefined) {
-      try { foreignOrigin = new URL(req.headers.origin).host !== req.headers.host }
-      catch { foreignOrigin = true }
-    }
-    if (foreignOrigin || req.headers['sec-fetch-site'] === 'cross-site') {
-      reply(403, '不允许跨站保存设置')
-      return
-    }
-    if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
-      reply(415, '请使用 JSON 提交设置')
-      return
-    }
     let value: unknown
     try {
       const chunks: Buffer[] = []

@@ -147,6 +147,20 @@ globalThis.fetch = (input, init) => {
     const entries = inventory.result.value.entries.filter(e => e.moduleName==='dsh-ths-holdings'||e.moduleName==='dsh-ths-holdings/skill');
     assert.equal(entries.length, 2, JSON.stringify(entries) + '\n' + stderr);
     for (const entry of entries) assert.equal(entry.fiberPhase, 'active', JSON.stringify(entry) + '\n' + stderr);
+    for (const suffix of ['', '/components', '/selection', '/portfolios', '/acquire/status']) {
+      const denied = await fetch(origin + '/api/stock-pnl' + suffix, {
+        headers: { Origin: origin }, signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(denied.status, 401, 'Desktop must require authentication for ' + suffix);
+      assert.equal(denied.headers.get('cache-control'), 'no-store');
+      await denied.body?.cancel();
+    }
+    for (const suffix of ['/acquire', '/acquire/check', '/acquire/cancel']) {
+      const wrongMethod = await request('/api/stock-pnl' + suffix);
+      assert.equal(wrongMethod.status, 405);
+      assert.equal(wrongMethod.headers.get('allow'), 'POST');
+    }
+    assert.equal((await json('/api/stock-pnl/acquire/check', {})).state, 'idle');
     assert(!inventory.result.value.entries.some(e => e.entryId.endsWith('ths-holdings-shared')), 'Shared container is hidden');
     const settingsRpc = async (method, args = {}) => {
       const result = await json('/api/settings/' + method, {

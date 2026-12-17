@@ -40,7 +40,8 @@ function host(t: TestContext, credentials: (ref: string) => Promise<string | und
       writeHead: (code: number) => { status = code },
       end: (value?: string) => { body = value ?? '' }, destroy: () => {},
     }
-    await routes.get('/api/stock-pnl' + path)!.handler({} as never, res as never)
+    await routes.get('/api/stock-pnl' + path)!.handler({ method: 'GET' } as never, res as never,
+      { principal: { kind: 'owner' }, signal: new AbortController().signal } as never)
     return { status, body }
   }
   /** Diagnostics emitted by the host, used to observe whether a refresh ran. */
