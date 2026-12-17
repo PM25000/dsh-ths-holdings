@@ -24,38 +24,39 @@ await assert.rejects(access(staleChunk), { code: 'ENOENT' })
 run(['pack','--pack-destination',root])
 const pkg=JSON.parse(await readFile(join(repo,'package.json'),'utf8'))
 const baseline = pkg.devDependencies['@deepseek-ai/dsh-tools']
-const hosts = [
-  { version: baseline, react: '18.3.1' },
-  { version: '0.2.2-rc.5', react: '18.3.1', cordis: '~4.1.0', loader: '~1.1.0', services: ['tool-executor-native'] },
-  { version: '0.3.0-rc.1', react: '19.3.1', cordis: '~4.2.0', loader: '~1.2.0', services: ['session-data', 'session-projection', 'tool-registry-native'] },
-]
-// Keep the Node 22 job on the original host. Newer DSH versions require Node 24.
-for (const host of process.argv.includes('--all-hosts') ? hosts : hosts.slice(0, 1)) {
-  const cwd = join(root, host.version)
+const hosts = [baseline, '0.3.0-rc.2', '0.3.0-rc.3']
+for (const version of process.argv.includes('--all-hosts') ? hosts : hosts.slice(0, 1)) {
+  const cwd = join(root, version)
   await mkdir(cwd)
   const dependencies = {
     'dsh-ths-holdings': 'file:../dsh-ths-holdings-' + pkg.version + '.tgz',
     yaml: pkg.dependencies.yaml,
-    react: host.react,
-    'react-dom': host.react,
+    react: pkg.devDependencies.react,
+    'react-dom': pkg.devDependencies.react,
     jsdom: '29.1.1',
-    '@deepseek-ai/cordis': host.cordis ?? pkg.devDependencies['@deepseek-ai/cordis'],
-    '@deepseek-ai/cordis-plugin-include': host.loader ?? pkg.devDependencies['@deepseek-ai/cordis-plugin-include'],
-    '@deepseek-ai/cordis-plugin-loader': host.loader ?? pkg.devDependencies['@deepseek-ai/cordis-plugin-loader'],
+    '@deepseek-ai/cordis': pkg.devDependencies['@deepseek-ai/cordis'],
+    '@deepseek-ai/cordis-plugin-include': pkg.devDependencies['@deepseek-ai/cordis-plugin-include'],
+    '@deepseek-ai/cordis-plugin-loader': pkg.devDependencies['@deepseek-ai/cordis-plugin-loader'],
   }
-  for (const name of ['app-boot', 'tools', 'skill', 'system-prompt', 'credentials', 'host-webserver', ...(host.services ?? [])]) {
-    dependencies['@deepseek-ai/dsh-' + name] = host.version
+  for (const name of ['app-boot', 'tools', 'skill', 'system-prompt', 'credentials', 'host-webserver', 'session-data', 'session-projection', 'tool-registry-native']) {
+    dependencies['@deepseek-ai/dsh-' + name] = version
   }
   await writeFile(join(cwd, 'package.json'), JSON.stringify({
     name: 'ths-package-consumer', private: true, type: 'module', packageManager: pkg.packageManager, dependencies,
   }, null, 2))
-  console.log('Testing packed plugin on DSH ' + host.version)
-  run(['install'], cwd)
+  console.log('Testing packed plugin on DSH ' + version)
+  // Keep the consumer independent even when the repo has a pnpm-workspace.yaml.
+  const install = ['install', '--ignore-workspace']
+  // Node 26.13.1 on Windows can fail to resolve dependencies through pnpm junctions.
+  if (process.platform === 'win32' && process.versions.node.startsWith('26.')) {
+    install.push('--config.node-linker=hoisted')
+  }
+  run(install, cwd)
   for (const test of ['package-client.smoke.mjs', 'package-consumer.smoke.mjs']) {
     await copyFile(join(repo, 'tests', test), join(cwd, test))
     const child = spawnSync(process.execPath, [test], { cwd, env: process.env, stdio: 'inherit', windowsHide: true })
     if (child.error) throw child.error
-    assert.equal(child.status, 0, test + ' failed on DSH ' + host.version)
+    assert.equal(child.status, 0, test + ' failed on DSH ' + version)
   }
   console.log('Package verification evidence: ' + join(cwd, 'package-verification.json'))
 }

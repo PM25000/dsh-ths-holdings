@@ -35,7 +35,7 @@ async function host(fail = false, beforeSave?: () => Promise<void>) {
   const server = createServer((req, res) => {
     const route = routes.get(req.url!)
     if (!route) { res.writeHead(404); res.end(); return }
-    void route.handler(req, res)
+    void route.handler(req, res, { principal: { kind: 'owner' }, signal: new AbortController().signal } as never)
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   cleanup.push(async () => {
@@ -49,6 +49,22 @@ async function host(fail = false, beforeSave?: () => Promise<void>) {
 const json = (value: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value }) })
 
 describe('settings host routes', () => {
+  it('requires a same-origin JSON POST for every automatic sign-in action', async () => {
+    const h = await host()
+    for (const path of ['acquire', 'acquire/check', 'acquire/cancel']) {
+      const url = h.url + '/api/stock-pnl/' + path
+      const get = await fetch(url)
+      assert.equal(get.status, 405)
+      assert.equal(get.headers.get('allow'), 'POST')
+      assert.equal((await fetch(url, { method: 'POST', body: '{}' })).status, 415)
+      const foreign = { 'Content-Type': 'application/json', Origin: 'https://other.test' }
+      assert.equal((await fetch(url, { method: 'POST', headers: foreign, body: '{}' })).status, 403)
+      if (path !== 'acquire') assert.equal((await fetch(url, json(''))).status, 200)
+    }
+    assert.equal((await fetch(h.url + '/api/stock-pnl/acquire/status', json(''))).status, 405)
+    assert.equal(h.values.size, 0)
+  })
+
   it('persists cookie and fund key through configured references and never echoes secrets', async () => {
     const h = await host()
     const response = await fetch(`${h.url}/api/stock-pnl/cookie`, json(' userid=1; sid=abc\n def '))

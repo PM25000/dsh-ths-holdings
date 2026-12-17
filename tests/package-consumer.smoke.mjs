@@ -21,31 +21,59 @@ class Http extends Service {
   routes=new Map()
   register(route) { assert(!this.routes.has(route.path),'No duplicate route: '+route.path); this.routes.set(route.path,route); return () => this.routes.delete(route.path) }
 }
+const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+async function verifyAdmission(routes) {
+  const reads = ['', '/portfolios', '/selection', '/verify', '/acquire/status', '/mcp/status', '/components']
+  const writes = ['/cookie', '/cookie/forget', '/fund-key', '/acquire', '/acquire/check', '/acquire/cancel',
+    '/mcp/start', '/mcp/cancel', '/mcp/disconnect', '/mcp/forget']
+  assert.equal(routes.size, reads.length + writes.length)
+  for (const suffix of [...reads, ...writes]) {
+    const path = '/api/stock-pnl' + suffix
+    const route = routes.get(path)
+    assert.equal(route?.auth, 'required', path)
+    const method = reads.includes(suffix) ? 'GET' : 'POST'
+    for (const [peer, expected] of [
+      [undefined, 401],
+      [{ principal: { kind: 'guest' }, signal: owner.signal }, 403],
+      [{ ...owner, signal: AbortSignal.abort() }, 401],
+    ]) {
+      let status, ended = false
+      await route.handler({ method, headers: { 'content-type': 'application/json' } }, {
+        writeHead(code, headers) {
+          status = code
+          assert.equal(headers['Cache-Control'], 'no-store')
+        },
+        end() { ended = true },
+      }, peer)
+      assert.equal(status, expected, path)
+      assert(ended, path)
+    }
+  }
+}
 const root=fileURLToPath(new URL('.',import.meta.url)), originalCwd=process.cwd(), originalFetch=globalThis.fetch
 const { dependencies } = JSON.parse(await readFile(root + 'package.json', 'utf8'))
 const version = dependencies['@deepseek-ai/dsh-tools']
 const manifest = JSON.parse(await readFile(new URL(import.meta.resolve('dsh-ths-holdings/package.json')), 'utf8'))
 assert.equal(evaluatePluginCompatibility(manifest), undefined, 'Host must accept the packed plugin without exemptions')
 
-// Mount the host's own execution services. Plugin registration is shared across versions.
-const services = []
-if (dependencies['@deepseek-ai/dsh-session-projection']) {
-  services.push((await import('@deepseek-ai/dsh-session-data')).SessionDataService,
-    (await import('@deepseek-ai/dsh-session-projection')).default)
+// Exercise the same compatibility check used by the plugin manager before activation.
+for (const unsupported of ['0.2.1-rc.2', '0.2.2-rc.5', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.4.0-alpha.1']) {
+  const refusal = evaluatePluginCompatibility(manifest, {}, unsupported)
+  assert.equal(refusal?.exempted, false, 'Unexpected compatibility with ' + unsupported)
+  assert.equal(refusal.requirements['engines.dsh'], manifest.engines.dsh)
 }
-services.push(SystemPrompt, Tools)
-const registry = dependencies['@deepseek-ai/dsh-tool-registry-native']
-const executor = dependencies['@deepseek-ai/dsh-tool-executor-native']
-if (registry) services.push(await import('@deepseek-ai/dsh-tool-registry-native'))
-if (executor) services.push(await import('@deepseek-ai/dsh-tool-executor-native'))
-services.push(Skills, Credentials, Http)
+
+const services = [
+  (await import('@deepseek-ai/dsh-session-data')).SessionDataService,
+  (await import('@deepseek-ai/dsh-session-projection')).default,
+  SystemPrompt, Tools, await import('@deepseek-ai/dsh-tool-registry-native'), Skills, Credentials, Http,
+]
 function listTools(ctx) {
-  return registry ? ctx.tools.getAll() : ctx.tools.schemas()
+  return ctx.tools.getAll()
 }
 async function queryPositions(ctx, callId) {
   const name = 'ths_get_positions'
   const signal = new AbortController().signal
-  if (!registry && !executor) return ctx.tools.execute({ callId, name, arguments: {}, signal })
   const reply = await ctx.tools.execute({ calls: [{ type: 'tool_call', id: callId, name, arguments: '{}' }], signal })
   assert.equal(reply.results[0].callId, callId)
   return reply.results[0].result
@@ -134,6 +162,7 @@ try {
    assert.equal(value.data.positions[0].name,'合成证券全名')
    assert(!JSON.stringify(result).includes('PRIVATE-ACCOUNT'))
    const routes=ctx.get('webServer').routes
+   await verifyAdmission(routes)
    await toggle('ths-holdings-skill',false)
    assert.equal(await ctx.skills.get('ths-portfolio-report'),undefined)
    if (boot === 0) {
@@ -143,7 +172,7 @@ try {
     await card.handler({ method: 'GET' }, {
       writeHead(status) { assert.equal(status, 200) },
       end(body) { snapshot = JSON.parse(body) },
-    })
+    }, owner)
     assert.equal(snapshot.poll_ms, cardConfig.pollMs)
     assert.equal(snapshot.pnl_yk, 100)
     assert.equal(snapshot.sh_pct, 1)
@@ -168,4 +197,4 @@ try {
  }
 } finally {globalThis.fetch=originalFetch;process.chdir(originalCwd)}
 await writeFile(root+'package-verification.json',JSON.stringify({version,mode:'packed-artifact-synthetic-ledger',evidence},null,2)+'\n')
-console.log(JSON.stringify({boots:evidence.length,packedInstallation:true,automaticSkill:true,toolQuery:true,unload:true}))
+console.log(JSON.stringify({boots:evidence.length,packedInstallation:true,ownerRoutes:17,automaticSkill:true,toolQuery:true,unload:true}))

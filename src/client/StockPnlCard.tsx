@@ -14,6 +14,12 @@ import css from './stock-pnl.module.css'
 import type { AcquireStatusView as AcquireStatus, ConnectionView, VerifyView } from '../types.ts'
 import { useCardPolling } from './useCardPolling.ts'
 
+function postLoginAction(path: string): Promise<Response> {
+  return fetch('/api/stock-pnl/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  })
+}
+
 interface McpLoginView {
   state: 'idle' | 'authorizing' | 'connected' | 'failed'
   url?: string
@@ -392,9 +398,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     setMcpBusy(true)
     setSaveError(null)
     try {
-      const response = await fetch('/api/stock-pnl/' + source + '/forget', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-      })
+      const response = await postLoginAction(source + '/forget')
       if (!response.ok) throw new Error()
       ++acquireGeneration.current
       setSaved(false)
@@ -413,7 +417,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     if (mcpBusy) return
     setMcpBusy(true)
     try {
-      const response = await fetch(`/api/stock-pnl/mcp/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      const response = await postLoginAction(`mcp/${action}`)
       if (!response.ok) throw new Error()
       const next = await response.json() as McpLoginView
       setMcpLogin(next)
@@ -469,7 +473,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     setSaved(false)
     setSaveError(null)
     try {
-      const resp = await fetch('/api/stock-pnl/acquire')
+      const resp = await postLoginAction('acquire')
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
       applyAcquireStatus((await resp.json()) as AcquireStatus, generation)
     } catch (error) {
@@ -483,7 +487,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   const continueAcquire = async (): Promise<void> => {
     const generation = acquireGeneration.current
     try {
-      const resp = await fetch('/api/stock-pnl/acquire/check')
+      const resp = await postLoginAction('acquire/check')
       if (!resp.ok) return
       applyAcquireStatus((await resp.json()) as AcquireStatus, generation)
     } catch { /* the poll loop surfaces the failure */ }
@@ -494,7 +498,7 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
     const generation = ++acquireGeneration.current
     setAcqBusy(false)
     try {
-      const resp = await fetch('/api/stock-pnl/acquire/cancel')
+      const resp = await postLoginAction('acquire/cancel')
       if (!resp.ok) return
       applyAcquireStatus((await resp.json()) as AcquireStatus, generation)
     } catch {

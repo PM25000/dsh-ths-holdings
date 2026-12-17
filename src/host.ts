@@ -13,6 +13,7 @@ import z from '@deepseek-ai/schemastery'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { CookieAcquirer } from './acquire.ts'
+import { registerOwnerRoute } from './routes.ts'
 import { settingHandler } from './settings.ts'
 import { createHmac, randomBytes } from 'node:crypto'
 import { CredentialWriter } from './credential-writer.ts'
@@ -193,141 +194,118 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
   let mcpBook: { account: string; key: string } | undefined
   const cookieUser = (value?: string) => value ? cookieField(normalizeCookie(value), 'userid') || spec.user_id : ''
   const session = ledger.cookieSession
-  const route: WebRoute = {
-    kind: 'exact',
-    path: ROUTE_PATH,
-    handler: async (_req, res) => {
-      try {
-        // One deadline covers credentials, optional discovery and both quote requests.
-        const signal = AbortSignal.timeout(spec.requestTimeoutMs)
-        const tokens = await ledger.auth.tokens(signal)
-        if (tokens) {
-          const selected = await resolveCredential(ctx, MCP_FUND_KEY_REF, signal)
-          const daily = await ledger.mcpDaily(signal, selected || '', tokens)
-          if (!daily) throw new Error('数据源已切换')
-          const data = daily.pnl.data
-          const account = tokens.clientId
-          if (data) mcpBook = { account, key: data.portfolio.id }
-          const invalidSelection = ['PORTFOLIO_NOT_FOUND', 'PORTFOLIO_REQUIRED', 'NO_PORTFOLIOS'].includes(daily.pnl.code)
-          if (invalidSelection) mcpBook = undefined
-          const key = invalidSelection ? '' : data?.portfolio.id || selected || (mcpBook?.account === account ? mcpBook.key : '')
-          writeJson(res, 200, { source: 'mcp', scope: scope('mcp', account, key), pnl_unavailable: !data, pnl_pct: Number(data?.day_pct ?? 0), pnl_yk: Number(data?.day_profit ?? 0),
-            sh_pct: daily.shPct ?? 0, index_unavailable: daily.shPct === null, chart_data: [], quote_date: data?.quote_date,
-            updated_at: data?.queried_at ?? '', error: daily.pnl.message,
-            token_expired: daily.pnl.code === 'AUTH_REQUIRED', poll_ms: spec.pollMs })
-          return
-        }
-        const cookie = await resolveCredential(ctx, spec.cookieEnv, signal)
-
-        const account = cookieUser(cookie)
-        const resolvedUser = spec.user_id || account
-        if (discovered?.account !== account) discovered = undefined
-        // Validate persisted or configured selections once per account too.
-        const selected = await resolveCredential(ctx, spec.fundKeyEnv, signal) || spec.fund_key
-        let fundKey = selected || discovered?.key
-        if (cookie && resolvedUser && (!fundKey || discovered?.key !== fundKey)) {
-          const result = await ledger.list(signal, 'cookie')
-          if (result.data === null) {
-            if (signal.aborted) throw signal.reason
-            writeJson(res, 200, { scope: scope('cookie', account, fundKey ?? ''), pnl_unavailable: true, index_unavailable: true,
-              pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [], updated_at: '', error: result.message,
-              token_expired: result.code === 'AUTH_REQUIRED', poll_ms: spec.pollMs })
-            return
-          }
-          const accounts = result.data.portfolios
-          const chosen = selected ? accounts.find(row => row.id === selected) : accounts.length === 1 ? accounts[0] : undefined
-          if (!chosen) {
-            discovered = undefined
-            writeJson(res, 200, { scope: '', pnl_unavailable: true, index_unavailable: true, pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [], updated_at: new Date().toISOString(),
-              error: accounts.length === 0 ? '当前登录没有可用账本' : selected ? '已保存的账本不可用，请重新选择' : '存在多个账本，请在设置中选择账本', token_expired: false, poll_ms: spec.pollMs })
-            return
-          }
-          fundKey = chosen.id
-          discovered = { account, key: fundKey }
-        }
-
-        const stats = await collectStats({
-          pnlUrl: spec.pnlUrl,
-          indexUrl: spec.indexUrl,
-          cookie,
-          cookieEnv: spec.cookieEnv,
-          user_id: resolvedUser,
-          fund_key: fundKey ?? '',
-          signal,
-          requestTimeoutMs: spec.requestTimeoutMs,
-          spacingMs: spec.spacingMs,
-          session,
-        })
-        writeJson(res, 200, { ...stats, scope: scope('cookie', account, fundKey ?? ''), poll_ms: spec.pollMs })
-        if (stats.pnl_unavailable && !stats.token_expired && !stats.token_stale && discovered?.key === fundKey
-          && discovered?.account === account) discovered = undefined
-      } catch (error) {
-        ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-        if (res.headersSent) {
-          res.destroy()
-          return
-        }
-        res.writeHead(500)
-        res.end()
+  registerOwnerRoute(ctx, 'GET', ROUTE_PATH, async (_req, res) => {
+    try {
+      // One deadline covers credentials, optional discovery and both quote requests.
+      const signal = AbortSignal.timeout(spec.requestTimeoutMs)
+      const tokens = await ledger.auth.tokens(signal)
+      if (tokens) {
+        const selected = await resolveCredential(ctx, MCP_FUND_KEY_REF, signal)
+        const daily = await ledger.mcpDaily(signal, selected || '', tokens)
+        if (!daily) throw new Error('数据源已切换')
+        const data = daily.pnl.data
+        const account = tokens.clientId
+        if (data) mcpBook = { account, key: data.portfolio.id }
+        const invalidSelection = ['PORTFOLIO_NOT_FOUND', 'PORTFOLIO_REQUIRED', 'NO_PORTFOLIOS'].includes(daily.pnl.code)
+        if (invalidSelection) mcpBook = undefined
+        const key = invalidSelection ? '' : data?.portfolio.id || selected || (mcpBook?.account === account ? mcpBook.key : '')
+        writeJson(res, 200, { source: 'mcp', scope: scope('mcp', account, key), pnl_unavailable: !data, pnl_pct: Number(data?.day_pct ?? 0), pnl_yk: Number(data?.day_profit ?? 0),
+          sh_pct: daily.shPct ?? 0, index_unavailable: daily.shPct === null, chart_data: [], quote_date: data?.quote_date,
+          updated_at: data?.queried_at ?? '', error: daily.pnl.message,
+          token_expired: daily.pnl.code === 'AUTH_REQUIRED', poll_ms: spec.pollMs })
+        return
       }
-    },
-  }
-  ctx.effect(() => ctx.webServer.register(route), 'ui-stock-pnl: /api/stock-pnl route')
+      const cookie = await resolveCredential(ctx, spec.cookieEnv, signal)
+
+      const account = cookieUser(cookie)
+      const resolvedUser = spec.user_id || account
+      if (discovered?.account !== account) discovered = undefined
+      // Validate persisted or configured selections once per account too.
+      const selected = await resolveCredential(ctx, spec.fundKeyEnv, signal) || spec.fund_key
+      let fundKey = selected || discovered?.key
+      if (cookie && resolvedUser && (!fundKey || discovered?.key !== fundKey)) {
+        const result = await ledger.list(signal, 'cookie')
+        if (result.data === null) {
+          if (signal.aborted) throw signal.reason
+          writeJson(res, 200, { scope: scope('cookie', account, fundKey ?? ''), pnl_unavailable: true, index_unavailable: true,
+            pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [], updated_at: '', error: result.message,
+            token_expired: result.code === 'AUTH_REQUIRED', poll_ms: spec.pollMs })
+          return
+        }
+        const accounts = result.data.portfolios
+        const chosen = selected ? accounts.find(row => row.id === selected) : accounts.length === 1 ? accounts[0] : undefined
+        if (!chosen) {
+          discovered = undefined
+          writeJson(res, 200, { scope: '', pnl_unavailable: true, index_unavailable: true, pnl_pct: 0, pnl_yk: 0, sh_pct: 0, chart_data: [], updated_at: new Date().toISOString(),
+            error: accounts.length === 0 ? '当前登录没有可用账本' : selected ? '已保存的账本不可用，请重新选择' : '存在多个账本，请在设置中选择账本', token_expired: false, poll_ms: spec.pollMs })
+          return
+        }
+        fundKey = chosen.id
+        discovered = { account, key: fundKey }
+      }
+
+      const stats = await collectStats({
+        pnlUrl: spec.pnlUrl,
+        indexUrl: spec.indexUrl,
+        cookie,
+        cookieEnv: spec.cookieEnv,
+        user_id: resolvedUser,
+        fund_key: fundKey ?? '',
+        signal,
+        requestTimeoutMs: spec.requestTimeoutMs,
+        spacingMs: spec.spacingMs,
+        session,
+      })
+      writeJson(res, 200, { ...stats, scope: scope('cookie', account, fundKey ?? ''), poll_ms: spec.pollMs })
+      if (stats.pnl_unavailable && !stats.token_expired && !stats.token_stale && discovered?.key === fundKey
+        && discovered?.account === account) discovered = undefined
+    } catch (error) {
+      ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+      if (res.headersSent) {
+        res.destroy()
+        return
+      }
+      res.writeHead(500)
+      res.end()
+    }
+  })
 
   // Portfolio list endpoint: lets the card render a portfolio selector.
-  const portfolioRoute: WebRoute = {
-    kind: 'exact',
-    path: '/api/stock-pnl/portfolios',
-    handler: async (_req, res) => {
-      try {
-        const signal = AbortSignal.timeout(spec.requestTimeoutMs)
-        const { source } = await ledger.auth.connection(signal)
-        if (source === 'cookie') {
-          const cookie = await resolveCredential(ctx, spec.cookieEnv, signal)
-          if (!cookie || !(spec.user_id || cookieField(normalizeCookie(cookie), 'userid'))) { writeJson(res, 200, [] as readonly Portfolio[]); return }
-        }
-        const result = await ledger.list(signal, source)
-        if (result.data === null) {
-          writeJson(res, 502, { error: result.code, message: result.message })
-          return
-        }
-        writeJson(res, 200, result.data.portfolios.map(row => ({ fund_key: row.id, manualname: row.name, brokername: row.broker })))
-      } catch (error) {
-        ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-        if (res.headersSent) { res.destroy(); return }
-        res.writeHead(500)
-        res.end()
+  registerOwnerRoute(ctx, 'GET', '/api/stock-pnl/portfolios', async (_req, res) => {
+    try {
+      const signal = AbortSignal.timeout(spec.requestTimeoutMs)
+      const { source } = await ledger.auth.connection(signal)
+      if (source === 'cookie') {
+        const cookie = await resolveCredential(ctx, spec.cookieEnv, signal)
+        if (!cookie || !(spec.user_id || cookieField(normalizeCookie(cookie), 'userid'))) { writeJson(res, 200, [] as readonly Portfolio[]); return }
       }
-    },
-  }
-  ctx.effect(() => ctx.webServer.register(portfolioRoute), 'ui-stock-pnl: /api/stock-pnl/portfolios route')
-
-  // Register one exact route for the life of the plugin fiber.
-  const addRoute = (path: string, handler: WebRoute['handler']): void => {
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, handler }), `ui-stock-pnl: ${path}`)
-  }
-
-  const loginAction = (action: () => Promise<unknown>): WebRoute['handler'] => async (req, res) => {
-    if (req.method !== 'POST') { writeJson(res, 405, { error: '请使用 POST' }); return }
-    if (req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin !== undefined && !URL.canParse(req.headers.origin))
-      || (req.headers.origin !== undefined && new URL(req.headers.origin).host !== req.headers.host)) {
-      writeJson(res, 403, { error: '不允许跨站修改授权' }); return
+      const result = await ledger.list(signal, source)
+      if (result.data === null) {
+        writeJson(res, 502, { error: result.code, message: result.message })
+        return
+      }
+      writeJson(res, 200, result.data.portfolios.map(row => ({ fund_key: row.id, manualname: row.name, brokername: row.broker })))
+    } catch (error) {
+      ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+      if (res.headersSent) { res.destroy(); return }
+      res.writeHead(500)
+      res.end()
     }
-    if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
-      writeJson(res, 415, { error: '请使用 JSON' }); return
-    }
+  })
+
+  const loginAction = (action: () => Promise<unknown>): WebRoute['handler'] => async (_req, res) => {
     try { writeJson(res, 200, await action()) } catch { writeJson(res, 503, { error: '同花顺授权操作失败，请重试' }) }
   }
-  addRoute('/api/stock-pnl/mcp/start', loginAction(() => ledger.auth.start(validateMcpAccess)))
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/mcp/start', loginAction(() => ledger.auth.start(validateMcpAccess)))
   // Keep the existing route for installed clients. Switching sources retains the OAuth grant.
-  addRoute('/api/stock-pnl/mcp/disconnect', loginAction(async () => { await ledger.auth.switchToCookie(); return { state: 'idle' } }))
-  addRoute('/api/stock-pnl/mcp/forget', loginAction(async () => {
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/mcp/disconnect', loginAction(async () => { await ledger.auth.switchToCookie(); return { state: 'idle' } }))
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/mcp/forget', loginAction(async () => {
     await ledger.auth.forget()
     mcpBook = undefined
     return { state: 'idle' }
   }))
-  addRoute('/api/stock-pnl/mcp/cancel', loginAction(async () => { ledger.auth.cancel(); return { state: 'idle' } }))
-  addRoute('/api/stock-pnl/mcp/status', async (_req, res) => { writeJson(res, 200, ledger.auth.status()) })
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/mcp/cancel', loginAction(async () => { ledger.auth.cancel(); return { state: 'idle' } }))
+  registerOwnerRoute(ctx, 'GET', '/api/stock-pnl/mcp/status', async (_req, res) => { writeJson(res, 200, ledger.auth.status()) })
   ctx.effect(() => () => ledger.auth.cancel(), 'ui-stock-pnl: MCP login teardown')
 
   // Auto-acquire: a visible Edge window waits for the sign-in, then its Cookie
@@ -347,7 +325,7 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
   })
   ctx.effect(() => async () => { await acquirer.dispose() }, 'ui-stock-pnl: acquire teardown')
 
-  addRoute('/api/stock-pnl/cookie/forget', loginAction(async () => {
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/cookie/forget', loginAction(async () => {
     await acquirer.cancel()
     await new CredentialWriter(async () => {
       await ctx.credentials.unset(credentialRef(spec.fundKeyEnv))
@@ -360,8 +338,8 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
     return { state: 'idle' }
   }))
 
-  addRoute('/api/stock-pnl/cookie', settingHandler(ctx, spec.cookieEnv, true, value => acquirer.saveCookie(value)))
-  addRoute('/api/stock-pnl/fund-key', settingHandler(ctx, spec.fundKeyEnv, false, async value => {
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/cookie', settingHandler(ctx, spec.cookieEnv, true, value => acquirer.saveCookie(value)))
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/fund-key', settingHandler(ctx, spec.fundKeyEnv, false, async value => {
     const mcp = value.startsWith('fund_key:') || value.startsWith('manual_id:')
     const active = await ledger.auth.connection(AbortSignal.timeout(spec.requestTimeoutMs))
     if (mcp !== (active.source === 'mcp')) throw new Error('数据源已切换，请刷新列表')
@@ -369,7 +347,7 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
     await ctx.credentials.set(credentialRef(ref), value)
     changed()
   }))
-  addRoute('/api/stock-pnl/selection', async (_req, res) => {
+  registerOwnerRoute(ctx, 'GET', '/api/stock-pnl/selection', async (_req, res) => {
     try {
       const signal = AbortSignal.timeout(spec.requestTimeoutMs)
       const connection = await ledger.auth.connection(signal)
@@ -412,11 +390,11 @@ export function apply(ctx: Context, config: Config | LiveConfig = {}, changed: (
       writeJson(res, 200, { ...connection, configured: connection?.source === 'mcp', valid: false, reason: 'VERIFY_UNAVAILABLE', error: '暂时无法验证账本连接' })
     }
   }
-  addRoute('/api/stock-pnl/verify', verifyHandler)
+  registerOwnerRoute(ctx, 'GET', '/api/stock-pnl/verify', verifyHandler)
 
   // Auto-acquire lifecycle: start / status / immediate-check / cancel.
-  addRoute('/api/stock-pnl/acquire', async (_req, res) => { writeJson(res, 200, await acquirer.start()) })
-  addRoute('/api/stock-pnl/acquire/status', (_req, res) => { writeJson(res, 200, acquirer.status()) })
-  addRoute('/api/stock-pnl/acquire/check', async (_req, res) => { writeJson(res, 200, await acquirer.check()) })
-  addRoute('/api/stock-pnl/acquire/cancel', async (_req, res) => { writeJson(res, 200, await acquirer.cancel()) })
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/acquire', loginAction(() => acquirer.start()))
+  registerOwnerRoute(ctx, 'GET', '/api/stock-pnl/acquire/status', (_req, res) => { writeJson(res, 200, acquirer.status()) })
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/acquire/check', loginAction(() => acquirer.check()))
+  registerOwnerRoute(ctx, 'POST', '/api/stock-pnl/acquire/cancel', loginAction(() => acquirer.cancel()))
 }

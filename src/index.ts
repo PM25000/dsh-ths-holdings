@@ -3,6 +3,7 @@ import { Service, type Context, type Fiber } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { apply as applyCard } from './card.ts'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import { registerOwnerRoute } from './routes.ts'
 import type { SourceLedger } from './mcp-ledger.ts'
 import { apply as mountHost, createSourceLedger, resolveConfig, Config as CardConfig, type LiveConfig } from './host.ts'
 export { ROUTE_PATH, type LiveConfig, type RouteStats } from './host.ts'
@@ -52,15 +53,20 @@ export class HoldingsRuntime extends Service {
       this.publish()
     })
     const streams = new Set<Parameters<WebRoute['handler']>[1]>()
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/stock-pnl/components', handler: (req, res) => {
-      if (req.method !== 'GET') { res.writeHead(405); res.end(); return }
+    registerOwnerRoute(ctx, 'GET', '/api/stock-pnl/components', (_req, res, peer) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' })
       streams.add(res)
       const send = (state: ComponentState) => { res.write(`data: ${JSON.stringify(state)}\n\n`) }
       this.listeners.add(send)
       send(this.state())
-      res.on('close', () => { streams.delete(res); this.listeners.delete(send) })
-    } }))
+      const end = () => { res.end() }
+      peer.signal.addEventListener('abort', end, { once: true })
+      res.once('close', () => {
+        peer.signal.removeEventListener('abort', end)
+        streams.delete(res)
+        this.listeners.delete(send)
+      })
+    })
     ctx.effect(() => () => { for (const stream of streams) stream.end(); streams.clear(); this.listeners.clear() })
   }
   state(): ComponentState {

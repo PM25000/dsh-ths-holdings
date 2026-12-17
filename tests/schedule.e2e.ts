@@ -50,6 +50,20 @@ it('delivers a real timer, loads the bundled Skill, queries positions, and persi
     }
   }
   try {
+    // Exercise the assembled Web host's own browser admission before the scheduled tool call.
+    const selection = '/api/stock-pnl/selection'
+    const anonymous = await realFetch(new URL(selection, scaffold.baseUrl))
+    expect(anonymous.status).toBe(401)
+    expect(anonymous.headers.get('cache-control')).toBe('no-store')
+    const signedIn = await scaffold.hostFetch(selection)
+    expect(signedIn.status).toBe(200)
+    expect(await signedIn.json()).toMatchObject({ fund_key: 'portfolio-0' })
+    const check = '/api/stock-pnl/acquire/check'
+    const post = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
+    expect((await realFetch(new URL(check, scaffold.baseUrl), post)).status).toBe(401)
+    expect((await scaffold.hostFetch(check)).status).toBe(405)
+    expect((await scaffold.hostFetch(check, post)).status).toBe(200)
+    expect(h.seen).toHaveLength(0)
     scaffold.ctx.llm.registerAdapter(['ths-schedule-fixture'],new Adapter())
     const handle=await scaffold.ctx.agents.create({sessionId:SessionId('ths-schedule-fixture'),meta:{cwd:scaffold.workspaceCwd},
       agentOptions:{provider:'ths-schedule-fixture',model:'fixture'},

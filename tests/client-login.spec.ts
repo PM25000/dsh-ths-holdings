@@ -9,6 +9,7 @@ import ts from 'typescript'
 import type { AcquireStatusView } from '../src/types.ts'
 
 const { act } = TestRenderer
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const sourceUrl = new URL('../src/client/StockPnlCard.tsx', import.meta.url)
 // Exercise the real component and React effects; only browser IO and CSS are stubbed.
 const compiled = ts.transpileModule(await readFile(sourceUrl, 'utf8'), {
@@ -72,14 +73,17 @@ async function card(t: TestContext, options: {
     mcp: 'authorizing',
     save: async () => {},
   }
-  const fetch = async (url: string) => {
+  const requests: Array<[string, string, string | null]> = []
+  const fetch = async (url: string, init?: RequestInit) => {
     calls.push(url)
+    requests.push([url, init?.method ?? 'GET', new Headers(init?.headers).get('content-type')])
     let value: unknown
     switch (url) {
       case '/api/stock-pnl/acquire':
         host.status = { state: 'acquiring' }
         value = host.startReply ?? host.status
         break
+      case '/api/stock-pnl/acquire/check': value = host.status; break
       case '/api/stock-pnl/acquire/status': value = statuses.shift() ?? host.status; break
       case '/api/stock-pnl/acquire/cancel': host.status = { state: 'idle' }; value = host.status; break
       case '/api/stock-pnl/cookie/forget':
@@ -143,7 +147,7 @@ async function card(t: TestContext, options: {
   })
   t.after(async () => { await act(async () => renderer.unmount()) })
   return {
-    host, stored, calls, fundWrites, statuses, verifications, snapshots, selections,
+    host, stored, calls, requests, fundWrites, statuses, verifications, snapshots, selections,
     revision: (value: number) => act(async () => { renderer.update(React.createElement(module.exports.StockPnlCard, {...props,settingsRevision:value})) }),
     selection: () => renderer.root.findByType('select').props.value,
     /** Whether the portfolio picker is disabled (greyed out). */
@@ -384,6 +388,21 @@ describe('login completion in the settings card', () => {
     assert.match(h.text(), /当前数据源：官方 MCP/)
     assert.doesNotMatch(h.text(), /备用 Cookie|手动粘贴 Cookie|STOCK_PNL_COOKIE/)
     assert.doesNotMatch(h.text(), /保存 Cookie/)
+  })
+
+  it('posts sign-in actions as JSON and reads status with GET', async t => {
+    const h = await card(t)
+    await h.toggle()
+    await h.click('自动获取 Cookie')
+    await h.click('我已登录')
+    await h.click('取消')
+    const actions = h.requests.filter(([path]) => path.includes('/acquire'))
+    assert(actions.some(([path, method]) => path.endsWith('/status') && method === 'GET'))
+    assert.deepEqual(actions.filter(([path]) => !path.endsWith('/status')), [
+      ['/api/stock-pnl/acquire', 'POST', 'application/json'],
+      ['/api/stock-pnl/acquire/check', 'POST', 'application/json'],
+      ['/api/stock-pnl/acquire/cancel', 'POST', 'application/json'],
+    ])
   })
 
   it('refreshes the selected portfolio when reopening observes saved before the poll', async t => {

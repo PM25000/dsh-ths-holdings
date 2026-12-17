@@ -55,7 +55,7 @@ export async function withMcp<T>(token: string, signal: AbortSignal, operation: 
     return record(message.result)
   }
   try {
-    const init = await send('initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'dsh-ths-holdings', version: '0.4.0' } })
+    const init = await send('initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'dsh-ths-holdings', version: '0.5.0' } })
     if (!['2025-03-26', '2025-06-18', protocolVersion].includes(String(init.protocolVersion))) throw new Error('同花顺 MCP 协议版本不受支持')
     headers['MCP-Protocol-Version'] = String(init.protocolVersion)
     await send('notifications/initialized', {}, true)

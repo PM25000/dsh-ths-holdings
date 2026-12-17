@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { it } from 'node:test'
 import { McpAuth } from '../src/mcp-auth.ts'
 import { SourceLedger, validateMcpAccess } from '../src/mcp-ledger.ts'
 import { McpError, MCP_ORIGIN, MCP_URL } from '../src/mcp-transport.ts'
 
 it('activates the MCP source after OAuth, reads positions and refreshes an expired token once', async t => {
+  const { name, version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   const realFetch = globalThis.fetch
   let credential: string | undefined
   let changed = 0
@@ -44,7 +46,10 @@ it('activates the MCP source after OAuth, reads positions and refreshes an expir
     if (rejectFirstToken && headers.get('authorization') === 'Bearer first-test') return new Response(null, { status: 401 })
     const rpc = JSON.parse(String(init?.body))
     const reply = (result: unknown) => ({ jsonrpc: '2.0', id: rpc.id, result })
-    if (rpc.method === 'initialize') return Response.json(reply({ protocolVersion: '2025-11-25' }), { headers: { 'mcp-session-id': 'test-session' } })
+    if (rpc.method === 'initialize') {
+      assert.deepEqual(rpc.params.clientInfo, { name, version })
+      return Response.json(reply({ protocolVersion: '2025-11-25' }), { headers: { 'mcp-session-id': 'test-session' } })
+    }
     assert.equal(headers.get('mcp-session-id'), 'test-session')
     if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 })
     assert.equal(rpc.method, 'tools/call')
