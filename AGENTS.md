@@ -34,6 +34,12 @@
 - 调整最低兼容版本时，核对双语 README 的 `[!IMPORTANT]`、兼容表、安装命令及 FAQ。保留同花顺接口变更导致的 0.4.0 升级提示和旧版 DSH 的安装步骤。桌面端和网页端均按 DSH 版本指定插件版本，区分 DSH 会话权限与同花顺登录问题。拟改文案仍须先交用户审核。
 - 插件 0.5.0 要求 DSH `>=0.3.0-rc.1 <0.4.0-0`。显式 `engines.dsh` 优先于 DSH peer 范围，`>=0.3.0` 会排除 `0.3.0-rc.*`。用 `evaluatePluginCompatibility` 检查不支持的版本，再验证支持版本的实际安装和路由准入。DSH 0.2 用户暂时保留 `dsh-ths-holdings@0.4.0` 时，应明确旧版缺少原生路由准入，仅在受信环境中使用。
 
+## 项目链接与一次性邀请
+
+- 设置页的 GitHub 和反馈链接位于 `src/client/components.tsx`，仅启用 Skill 也应显示。链接只在用户点击时打开，不自动加星，不携带账本标识、凭据或查询参数。
+- `src/client/support.ts` 只在本机记录首次使用时间、最近计数的北京时间日期和累计天数（上限 3）。从首次成功读取盈亏满 7 天且已使用至少 3 天后，在展开卡片上邀请一次。后台、过期、缓存和错误读数不触发。展示后或从设置页访问仓库后只保留完成标志。清除站点数据会重置。邀请逻辑不发送网络请求。
+- 回归检查 `tests/support.spec.ts`、`tests/client-login.spec.ts` 和 `tests/client-preferences.spec.ts`。用模拟账本核对展开、收起、窄屏、设置页和重新加载。演示中的报告为示意，不能用真实持仓。
+
 ## 登录、切换账号与请求恢复
 
 - 全部插件 HTTP 路由（含组件 SSE）经 `registerOwnerRoute` 注册，显式要求 `auth: 'required'`，只接受宿主传入的存活 owner Peer。缺少身份时拒绝请求，禁止绕过准入。SSE 随 Peer 失效或连接关闭释放。独立的 MCP 回调保留回环监听、state 和 PKCE 校验。

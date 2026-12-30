@@ -12,6 +12,7 @@ import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import css from './stock-pnl.module.css'
 import type { AcquireStatusView as AcquireStatus, ConnectionView, VerifyView } from '../types.ts'
+import { recordUse, repository } from './support.ts'
 import { useCardPolling } from './useCardPolling.ts'
 
 function postLoginAction(path: string): Promise<Response> {
@@ -245,6 +246,16 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
   const indexUnavailable = snapshot === null || snapshot.index_unavailable === true
   /** No values at all to render: the chart and the pills fall back to placeholders. */
   const unavailable = snapshot === null
+  const [invite, setInvite] = useState(false)
+  const fresh = snapshot && !pnlUnavailable && !snapshot.pnlStale && !snapshot.error
+    && !snapshot.token_expired && !restoring && !offline
+  const canInvite = !!fresh && !editing && !collapsed && !settingsOnly
+  useEffect(() => {
+    if (!canInvite) setInvite(false)
+    // A background refresh must not consume the one invitation.
+    if (!fresh || (typeof document !== 'undefined' && document.hidden)) return
+    if (recordUse(localStorage, snapshot.day, Date.now(), canInvite)) setInvite(true)
+  }, [snapshot, fresh, canInvite])
 
   useEffect(() => {
     mounted.current = true
@@ -839,6 +850,12 @@ export function StockPnlCard({ onSaveCookie, onSaveFundKey, pollMs, settingsOnly
         <span className={css.label} title={indexStamp || undefined}>上证指数{indexStamp && <small className={css.stale}> {indexStamp}</small>}</span>
         <span className={clsx(css.value, css.small, snapshot?.indexStale && css.stale, colorClass(sh) === 'up' && css.up, colorClass(sh) === 'down' && css.down)}>{indexUnavailable ? '--' : signed(sh)}</span>
       </div>
+      {invite && canInvite && <div className={css.invite}>
+        <a href={repository} target="_blank" rel="noopener noreferrer" onClick={() => setInvite(false)}>
+          好用的话，点个 GitHub Star 吧
+        </a>
+        <button type="button" aria-label="关闭提醒，不再显示" onClick={() => setInvite(false)}>×</button>
+      </div>}
       <div className={css.footer}>
         {stamp && <span className={css.stamp} title={stampHint}>{stamp}</span>}
         <span role="status" className={expired ? css.alert : undefined} title={statusHint || undefined}>{status}</span>
