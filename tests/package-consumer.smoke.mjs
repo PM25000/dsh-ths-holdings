@@ -105,16 +105,24 @@ for (const name of ['dsh-ths-holdings', 'dsh-ths-holdings/skill']) {
   assert.equal(meta?.error, undefined)
   assert(meta?.icon === expectedIcon, `Expected the installed icon for ${name} on DSH ${version}`)
 }
-// The installed package must include the SVG and both READMEs must embed its public URL.
+// Keep both languages, the legacy Chinese link and the demo usable after installation.
+const demoPath = 'assets/holdings-demo.gif'
+const demo = await readFile(new URL(demoPath, packageRoot))
+assert.equal(demo.subarray(0, 6).toString(), 'GIF89a')
+assert.equal(demo.at(-1), 0x3b)
 const chartPath = 'assets/npm-download-history.svg'
 const chartUrl = 'https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/' + chartPath
-const [chart, ...readmes] = await Promise.all([chartPath, 'README.md', 'README.zh.md'].map(
+const [chart, ...readmes] = await Promise.all([chartPath, 'README.md', 'README.zh.md', 'README.en.md'].map(
   path => readFile(new URL(path, packageRoot), 'utf8'),
 ))
 assert(chart.startsWith('<svg ') && chart.trimEnd().endsWith('</svg>'), 'Expected a complete SVG')
 assert(/<path class="line" d="M[^"]+L[^"]+"/.test(chart), 'Expected a plotted download history')
+assert.equal(readmes[0], readmes[1], 'Keep the legacy Chinese README in sync')
+assert(readmes[0].includes('[English](README.en.md)'))
+assert(readmes[2].includes('[中文](README.md)'))
 for (const readme of readmes) {
   const images = [...readme.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)]
+  assert(images.some(([, url]) => url === demoPath), 'Expected a relative demo image link')
   assert(images.some(([, url]) => url === chartUrl), 'The README must embed the public download chart')
 }
 const rows=parse(await readFile(new URL('cordis.patch.yml',packageRoot),'utf8')).flatMap(patch=>patch.insert??[])

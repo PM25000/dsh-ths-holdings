@@ -1,151 +1,158 @@
-<h1 align="center">dsh-ths-holdings</h1>
+<h1 align="center">同花顺持仓插件 · dsh-ths-holdings</h1>
 
 <p align="center">
   <a href="https://awesome-dsh-plugin.com"><img src="https://awesome-dsh-plugin.com/badge.svg" alt="Awesome DSH Plugin"></a>
   <a href="https://www.npmjs.com/package/dsh-ths-holdings"><img src="https://img.shields.io/npm/v/dsh-ths-holdings?style=flat-square" alt="npm version"></a>
   <a href="https://github.com/PM25000/dsh-ths-holdings"><img src="https://img.shields.io/github/stars/PM25000/dsh-ths-holdings?style=flat-square" alt="GitHub stars"></a>
-  <a href="https://www.npmjs.com/package/dsh-ths-holdings"><img src="https://img.shields.io/npm/dt/dsh-ths-holdings?style=flat-square" alt="Total npm downloads"></a>
+  <a href="https://www.npmjs.com/package/dsh-ths-holdings"><img src="https://img.shields.io/npm/dt/dsh-ths-holdings?style=flat-square" alt="npm 累计下载量"></a>
   <img src="https://img.shields.io/badge/license-MIT-ff1493?style=flat-square" alt="MIT">
 </p>
 
-English | [中文](README.zh.md)
+中文 · [English](README.en.md)　｜　[安装与升级](#安装与升级) · [聊天查询持仓](#聊天查询持仓) · [定时报告](#定时报告)
 
-The **Tonghuashun holdings plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) Desktop and Web reads your holdings directly from the [Tonghuashun investment ledger](https://tzzb.10jqka.com.cn) (同花顺投资账本). The **floating card** shows today's P&L and the Shanghai Composite Index, refreshing every 60 seconds by default. The **portfolio report Skill** supports chat queries and scheduled reports.
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）桌面端与网页端的**同花顺持仓插件**，直接读取[同花顺投资账本](https://tzzb.10jqka.com.cn)中的持仓，无需逐只添加股票。**悬浮卡片**显示今日盈亏和上证指数，默认每 60 秒刷新一次。**持仓报告 Skill** 支持聊天查询和定时报告。
 
-We recommend **Cookie sign-in** for intraday charts on the card and daily P&L by stock in reports. You can also use **official Tonghuashun MCP authorization** without a Cookie.
+推荐使用 **Cookie 登录**，可在卡片上查看当日分时图，在持仓报告中查看个股日盈亏。也可选择**同花顺官方 MCP 授权**，无需获取 Cookie。
+
+![在 DSH 中查询持仓、设置工作日定时报告，并在悬浮卡片中查看今日盈亏](assets/holdings-demo.gif)
+
+*演示使用模拟账本。右侧为插件卡片，左侧为报告与定时任务示意。*
+
+如果插件帮你省去了每天截图的步骤，欢迎[在 GitHub 上点个 Star](https://github.com/PM25000/dsh-ths-holdings)。[反馈问题](https://github.com/PM25000/dsh-ths-holdings/issues)时，请隐去账号、凭据和持仓数据。
 
 > [!IMPORTANT]
-> **Upgrade to plugin 0.4.0 or later.** A change to the Tonghuashun investment ledger API prevents versions before 0.4.0 from fetching data reliably. If holdings queries fail or P&L stops refreshing, check your plugin version first.
+> **请将插件升级至 0.4.0 或更高版本。** 同花顺投资账本接口已变更，早于 0.4.0 的插件无法正常获取数据。若持仓查询失败或盈亏不再刷新，请先检查插件版本。
 >
-> **On DSH 0.3.x starting with 0.3.0-rc.1, we recommend upgrading to plugin 0.5.0.** Its HTTP endpoints require an authenticated DSH owner session.
+> **DSH 0.3 系列（从 0.3.0-rc.1 起）建议升级至插件 0.5.0。** 新版的 HTTP 接口只允许已通过 DSH 身份验证的所有者访问。
 >
-> **On DSH 0.2.x, upgrade to plugin 0.4.0 or keep it if already installed.** This version lacks DSH route admission, so use it only in a trusted environment and keep it off the public internet. If you cannot upgrade DSH yet, follow these steps to install 0.4.0.
+> **DSH 0.2 系列请使用插件 0.4.0。** 已安装 0.4.0 的用户可继续使用。该版本未接入 DSH 的 HTTP 路由准入，请仅在受信环境中使用，不要向公网开放。仍在使用更早版本的用户可按以下方式升级到 0.4.0。
 >
-> - **Desktop** — Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.4.0**. If this option is unavailable, uninstall the old plugin, then use **Add plugin** to install `dsh-ths-holdings@0.4.0`.
-> - **Web** — Run `dsh plugin --profile web add dsh-ths-holdings@0.4.0` on the computer running DSH.
+> - **桌面端** — 打开 **插件 → 同花顺持仓插件**，点击 **更新到 0.4.0**。如果没有此选项，请卸载旧插件，再通过 **添加插件** 安装 `dsh-ths-holdings@0.4.0`。
+> - **网页端** — 在运行 DSH 的电脑上执行 `dsh plugin --profile web add dsh-ths-holdings@0.4.0`。
 >
-> Fully quit and restart DSH after upgrading. Check your account and portfolio. If you use the card, open ⚙ and click **立即更新数据** (Refresh now).
+> 升级后请完全退出并重启 DSH，核对当前账号和账本。使用卡片时，可在 ⚙ 中点击 **立即更新数据**。
 
-## Screenshot
+## 截图
 
-![Daily P&L, intraday chart and Shanghai Composite in Cookie mode](assets/screenshot.png)
+![Cookie 模式下的今日盈亏、当日分时图和上证指数](assets/screenshot.png)
 
-*The screenshot shows Cookie mode. Official MCP provides daily P&L without an intraday chart.*
+*图为 Cookie 模式。官方 MCP 提供日度盈亏，不显示分时图。*
 
-## Version compatibility
+## 版本兼容性
 
-| DSH version | Plugin version | Test coverage |
+| DSH 版本 | 插件版本 | 验证范围 |
 | --- | --- | --- |
-| 0.3.x starting with 0.3.0-rc.1 | 0.5.0 | Packed installation tests on 0.3.0-rc.1, rc.2 and rc.3. Web and Desktop integration tests on 0.3.0-rc.1. |
-| 0.2.x | Stay on 0.4.0 | Previously tested on 0.2.1-rc.2 and 0.2.2-rc.5. |
+| 0.3.0-rc.1 起的 0.3 系列 | 0.5.0 | 0.3.0-rc.1、rc.2、rc.3 通过打包安装测试，Web 和 Desktop 集成测试使用 0.3.0-rc.1 |
+| 0.2 系列 | 保留 0.4.0 | 旧版已验证 0.2.1-rc.2、0.2.2-rc.5 |
 
-If you supply your own Node.js runtime for plugin 0.5.0, use a version matching `^24.22.3 || >=26.13.1`. Do not use a compatibility exemption to run plugin 0.5.0 on an older DSH host.
+运行插件 0.5.0 时，如果需要自行安装 Node.js，请使用满足 `^24.22.3 || >=26.13.1` 的版本。不要使用兼容性豁免在旧版 DSH 上强行启用插件 0.5.0。
 
-## Installation and upgrades
+## 安装与升级
 
-Desktop and Web manage their plugins separately. Install the plugin where you use it.
+桌面端和网页端分别管理插件。请按使用的端安装。
 
-- **Desktop** Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.5.0**. For a new installation, enter `dsh-ths-holdings@0.5.0` in **Add plugin**. Confirm that you trust the plugin, click **Install**, then **Enable now**. If prompted, fully quit Desktop and reopen it.
-- **Web** Run `dsh plugin --profile web add dsh-ths-holdings@0.5.0` on the computer hosting DSH.
-- **DSH 0.2.x** Keep your existing 0.4.0 installation. To reinstall, enter `dsh-ths-holdings@0.4.0` on Desktop or run `dsh plugin --profile web add dsh-ths-holdings@0.4.0` for Web.
+- **桌面端** 在「插件 → 同花顺持仓插件」中选择「更新到 0.5.0」。首次安装时，在「添加插件」输入 `dsh-ths-holdings@0.5.0`。确认信任该插件，点击 **安装**，完成后点击 **立即启用**。如果提示需要重启，请完全退出桌面端后重新打开。
+- **网页端** 在运行 DSH 的电脑上执行 `dsh plugin --profile web add dsh-ths-holdings@0.5.0`。
+- **仍需使用 DSH 0.2 系列** 已装 0.4.0 可保持不变。重新安装时，桌面端输入 `dsh-ths-holdings@0.4.0`，网页端执行 `dsh plugin --profile web add dsh-ths-holdings@0.4.0`。
 
-If you installed by package name and the plugin page has a **Versions** section, select **Check again** to look for updates. See the [DSH plugin update guide](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/client/ui-plugin-manager/README.md#updating-a-bundle).
+通过包名安装后，若插件详情页有 **版本** 区域，可点击 **重新检查** 查找更新。详见 [DSH 插件更新说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/client/ui-plugin-manager/README.zh.md#更新组合包)。
 
-Fully quit and restart DSH after upgrading. On Web, restart `dsh web` and reload the page. Check your Tonghuashun account and portfolio, then open the card settings and click **立即更新数据** (Refresh now).
+升级后请完全退出并重启 DSH，网页端请重启 `dsh web` 并刷新页面。核对同花顺账号与账本后，可在卡片设置中点击「立即更新数据」。
 
-## Usage
+## 使用
 
-On the plugin page, you can enable the **Portfolio report Skill** and the **Tonghuashun holdings plugin** (floating card) independently. They share sign-in and portfolio selection. Open **⚙** on the card. If the card is hidden or only the Skill is enabled, go to **Settings → Tonghuashun holdings → Sign-in and portfolio**.
+插件详情页的 **持仓报告 Skill** 和 **同花顺持仓插件**（悬浮卡片）可独立启停，共用登录状态和账本选择。点击卡片 **⚙** 打开设置。仅启用 Skill 或隐藏卡片时，请前往 **设置 → 同花顺持仓 → 登录与账本**。
 
-### Sign-in and portfolio
+### 登录与账本
 
-- **Cookie sign-in (recommended)** — Click **自动获取 Cookie** and sign in to your investment ledger in the Edge or Chrome window. The plugin saves the Cookie and closes the window automatically. If MCP is active, first click **切回 Cookie** (Switch to Cookie).
-- **Official MCP (optional)** — Click **连接同花顺官方 MCP（没有分时图）**, then **打开同花顺授权页** to authorize access. You can check holdings, daily portfolio P&L and the Shanghai Composite. Intraday charts and daily P&L by stock are unavailable in this mode.
+- **Cookie 登录（推荐）** — 点击 **自动获取 Cookie**，在弹出的 Edge 或 Chrome 窗口中登录投资账本。登录成功后，插件自动保存 Cookie 并关闭窗口。若已连接官方 MCP，请先点击 **切回 Cookie**。
+- **官方 MCP（可选）** — 点击 **连接同花顺官方 MCP（没有分时图）**，再点击 **打开同花顺授权页** 完成授权。可查询持仓、账本整体日盈亏和上证指数，暂不支持分时图和个股日盈亏。
 
-The plugin selects a single portfolio automatically. If you have several, choose one under **选择账本**. Switching to Cookie keeps your MCP authorization. Each source remembers its own selection, so check the portfolio after switching.
+只有一个账本时自动选用，有多个时请在 **选择账本** 中指定一个。两种数据源分别记住上次选择的账本。切回 Cookie 会保留 MCP 授权，切换后请核对账本。
 
-**Using Web remotely?** Automatic Cookie sign-in requires a visible browser window on the computer running DSH. For official MCP, open the authorization page on that same computer. The browser redirects to `127.0.0.1`, so authorization from another device may fail.
+**远程使用网页端时**，自动获取 Cookie 需要运行 DSH 的电脑能显示浏览器窗口。若使用官方 MCP，请在该电脑上打开授权页。授权完成后，浏览器会访问本机的 `127.0.0.1`，在另一台设备上操作可能无法完成授权。
 
 <details>
-<summary>Paste a Cookie manually (optional)</summary>
+<summary>手动粘贴 Cookie（可选）</summary>
 
-1. Open [https://tzzb.10jqka.com.cn](https://tzzb.10jqka.com.cn) and log in.
-2. **Click the browser's top-right menu → More tools → Developer tools** (`…` in Edge, `⋮` in Chrome). F12 may have no effect on this page; open the tools through the browser menu.
-3. **Keep developer tools open**, select **Network**, then refresh the ledger page to record requests.
-4. Select a page or ledger API request to **`tzzb.10jqka.com.cn`**. Under **Headers → Request Headers**, copy the complete **Cookie** value. Copy only the `name=value; name2=value2` portion, without the `Cookie:` prefix; do not copy a response's `Set-Cookie` header.
-5. Back in DSH, open the card settings, switch to Cookie and expand **手动粘贴 Cookie**, paste the Cookie, and click **保存 Cookie**.
-6. When using the Cookie source, check the connection status shown in the card settings.
+1. 打开 [https://tzzb.10jqka.com.cn](https://tzzb.10jqka.com.cn) 并登录。
+2. **用鼠标点击浏览器右上角菜单 → 更多工具 → 开发者工具**（Edge 为 `…`，Chrome 为 `⋮`）。本页按 F12 可能无反应，请从浏览器菜单打开。
+3. **保持开发者工具打开**，切换到 **网络 / Network**，然后刷新投资账本页面，让工具记录请求。
+4. 在请求列表中选择发往 **`tzzb.10jqka.com.cn`** 的页面或账本接口请求，展开 **标头 / Headers → 请求标头 / Request Headers**，找到 **Cookie**，复制它的完整值。只复制 `name=value; name2=value2` 这部分，不要带 `Cookie:` 前缀，也不要复制响应中的 `Set-Cookie`。
+5. 回到 DSH，打开卡片的 **⚙**，切回 Cookie 后展开 **手动粘贴 Cookie**，粘贴后点击 **保存 Cookie**。
+6. 使用 Cookie 数据源时，可在连接区查看校验结果。
 
-If you cannot copy the Cookie, use **自动获取 Cookie** instead.
+如果无法复制 Cookie，请改用 **自动获取 Cookie**。
 
 </details>
 
-### Card settings
+### 卡片设置
 
-- Open **⚙** on the card and click **立即更新数据** to refresh P&L and the index. Select **显示金额（¥）** to show the yuan amount alongside the percentage.
-- Drag the header up or down along the right edge. The card remembers its position.
-- Under **Settings → Tonghuashun holdings**, change the refresh interval (default 60,000 ms, or 60 seconds) or hide the card. Hiding it stops automatic refresh and leaves the Skill available if enabled.
-- Confirm **退出并清除 Cookie** or **清除本机 MCP 授权** to remove local credentials and the portfolio selection for that source only. Authorization at Tonghuashun remains in place.
+- 在卡片 **⚙** 中点击 **立即更新数据** 刷新盈亏和指数。勾选 **显示金额（¥）** 可同时查看百分比和金额。
+- 沿右侧边缘上下拖动标题栏，卡片会记住位置。
+- 在 **设置 → 同花顺持仓** 中可调整刷新间隔（默认 60000 毫秒，即 60 秒）或隐藏卡片。隐藏后停止自动刷新，已启用的 Skill 仍可使用。
+- 选择 **退出并清除 Cookie** 或 **清除本机 MCP 授权** 并确认，只清除当前数据源的本机凭据和账本选择。同花顺端的授权不受影响。
 
-> 💡 The plugin reads the last data synced to your investment ledger. If a trade is missing, upload your data again from the Tonghuashun investment ledger app, then refresh the card.
+> 💡 插件读取投资账本中已同步的数据。交易后若持仓未更新，请在同花顺投资账本 App 中重新上传，再刷新卡片。
 >
-> ![Data upload tutorial](assets/update.png)
+> ![上传数据教程](assets/update.png)
 
-## Query holdings in chat
+## 聊天查询持仓
 
-Enable **Portfolio report Skill**, sign in and try this message in chat.
+启用 **持仓报告 Skill** 并登录后，试试这条消息。
 
-> Show my holdings in Tonghuashun Investment Ledger.
+> 查询我的同花顺投资账本持仓。
 
-The assistant uses the selected portfolio by default. You can also ask “Show holdings from my ‘Long-term investments’ portfolio in Tonghuashun Investment Ledger.” No separate Skill installation, MCP server or manual portfolio ID is required.
+默认使用当前选择的账本。也可以指定名称，例如“查询同花顺投资账本中‘长期投资’的持仓”。无需单独安装 Skill、部署 MCP 服务或手动填写账本 ID。
 
-Reports normally include an asset overview, holdings and position weights. They distinguish query time from ledger upload time. **Official MCP provides daily P&L only for the portfolio as a whole.** Use Cookie mode for daily P&L by stock. Reports flag missing values instead of treating them as zero.
+报告默认包含资产概览、持仓明细和主要持仓分布，并分别标注查询时间和账本上传时间。**官方 MCP 仅提供账本整体日盈亏**。如需个股日盈亏，请使用 Cookie 模式。缺失数据会注明，不按零计算。
 
-## Schedule reports
+## 定时报告
 
-Enable Schedule in DSH and keep DSH running. You can create a task in chat with a message like this.
+请启用 DSH 的定时任务功能（Schedule），并保持 DSH 运行。可以在聊天中发送下面的请求。
 
-> Every weekday at 4:30 p.m. Beijing time, check my holdings in Tonghuashun Investment Ledger and generate a holdings and P&L report. Keep this task linked to the currently selected portfolio.
+> 每个工作日北京时间 16:30，查询我的同花顺投资账本持仓，生成持仓和盈亏报告。固定使用当前选择的账本。
 
-If web search is enabled in DSH, you can also ask for relevant news.
+如果 DSH 已启用联网搜索，还可以要求附上相关新闻。
 
-> Every weekday at 9:00 a.m. Beijing time, check my selected portfolio and summarize important news about its holdings.
+> 每个工作日北京时间 9:00，查询当前选定账本的持仓，并汇总与这些持仓相关的重要新闻。
 
-Ask the assistant to confirm the portfolio name and next run time. Check the portfolio linked to the task after switching data sources. Weekday rules do not automatically exclude exchange holidays.
+创建后请让助手确认账本名称和下次运行时间。切换数据源后，请核对定时任务绑定的账本。工作日规则不会自动排除交易所节假日。
 
-## FAQ / Troubleshooting
+## FAQ / 故障排查
 
-| Question or message | What to do |
+| 常见问题 | 处理方法 |
 | --- | --- |
-| Holdings and P&L stop updating | A Tonghuashun API change affects plugin versions before 0.4.0. Choose the version in the table above, restart DSH and check your sign-in and portfolio. |
-| Plugins fail to sync or DSH reports `ReactCurrentOwner` after an upgrade | Install the compatible plugin version above, restart DSH and reload the page. |
-| A plugin endpoint returns 401 or 403 | For 401, reconnect to DSH. For 403, check that you are signed in as the DSH owner and use the controls on the same DSH site. Once access is restored, check your Tonghuashun account if the card still asks you to sign in. |
-| The card says “请配置 Cookie”. Do I need to copy a Cookie? | No. Open ⚙ on the card, click **自动获取 Cookie** and sign in. You can also use official MCP without a Cookie. |
-| The card says “请更新 Cookie” or settings show “Cookie 无效” | Open **⚙** on the card, click **自动获取 Cookie** or **重新自动获取 Cookie**, and sign in again in the browser window. Check the selected portfolio afterward. |
-| The card says “请授权 MCP” or settings show “需重新授权” | Open **⚙** on the card and click **检查官方 MCP 授权**. If **打开同花顺授权页** appears, open the link on the computer running DSH and authorize access. |
-| Where are the intraday chart and Cookie field? | Official MCP provides daily data. Click **切回 Cookie**, then choose **自动获取 Cookie** or expand **手动粘贴 Cookie**. |
-| The Cookie sign-in window stays open after I sign in | Return to the plugin and click **我已登录，继续 →**. If sign-in still does not finish, cancel and try again. |
-| “正在恢复登录…” or “暂时无法验证” | Wait for automatic sign-in recovery to finish. If verification is temporarily unavailable, click **↻** beside **选择账本** later to check your sign-in and refresh the portfolio list. |
-| The portfolio list is empty or the wrong portfolio appears after switching | Check the active source and account. Click **↻** and select the intended portfolio. MCP and Cookie remember separate selections. |
-| The card shows “上次” or `--` | P&L and the index refresh independently. “上次” marks the last valid reading from today. `--` means no reading is available. Open **⚙** on the card and click **立即更新数据** to refresh both. |
-| Where can I see the update time and full status message? | The bottom left of the card shows the P&L update time and status. Official MCP shows the trading date. Hover over the date to see the query time, or over a truncated message to read it in full. |
-| My holdings have not changed after a trade | Upload your data again from the Tonghuashun investment ledger app, then refresh the card. Check the upload time in the report if available. |
-| The assistant cannot query holdings | Enable **Portfolio report Skill** in the plugin details. Check **Settings → Tonghuashun holdings → Sign-in and portfolio** for the active account and portfolio. |
-| Why did the report fail when the card still shows values? | The card may show an earlier reading. Reports use only the current query. Follow the error message in the report and try again. |
-| Why is daily P&L available for the portfolio but missing for individual stocks? | In MCP mode, the plugin shows daily P&L only for the portfolio as a whole. Switch to Cookie and query again for per-stock figures. |
+| 持仓和盈亏一直不更新 | 同花顺接口变更后，早于 0.4.0 的插件无法可靠获取数据。请根据上表选择版本，重启 DSH 后核对登录状态和账本。 |
+| 升级 DSH 后提示插件无法同步或出现 `ReactCurrentOwner` | 按上表安装兼容版本，重启 DSH 并刷新页面。 |
+| 插件接口返回 401 或 403 | 收到 401 时请重新连接 DSH。收到 403 时请确认使用的是 DSH 所有者会话，并从同一 DSH 页面操作。恢复访问后，如果卡片仍提示登录，再检查同花顺账号。 |
+| 提示「请配置 Cookie」，必须手动复制吗？ | 不用。打开卡片 ⚙，点击 **自动获取 Cookie** 并登录。若不想使用 Cookie，也可连接官方 MCP。 |
+| 卡片提示「请更新 Cookie」，或设置中显示「Cookie 无效」 | 打开卡片 **⚙**，点击 **自动获取 Cookie** 或 **重新自动获取 Cookie**，在弹出的浏览器中重新登录。登录后核对所选账本。 |
+| 卡片提示「请授权 MCP」，或设置中显示「需重新授权」 | 打开卡片 **⚙**，点击 **检查官方 MCP 授权**。如果出现 **打开同花顺授权页**，请在运行 DSH 的电脑上打开链接并完成授权。 |
+| 为什么没有分时图，也找不到 Cookie 输入框？ | 官方 MCP 提供日度数据。点击 **切回 Cookie**，再选择 **自动获取 Cookie** 或展开 **手动粘贴 Cookie**。 |
+| 自动获取 Cookie 时已登录，窗口还没关闭 | 回到插件点击 **我已登录，继续 →**。如果仍未完成，请取消后重试。 |
+| 显示「正在恢复登录…」或「暂时无法验证」 | 「正在恢复登录…」时请等待自动恢复。如果显示「暂时无法验证」，稍后点击 **选择账本** 旁的 **↻** 重新检查登录状态并刷新账本列表。 |
+| 账本列表为空，或切换后显示了其他账本 | 确认当前数据源和登录账号，点 **↻** 刷新列表，再选择目标账本。MCP 和 Cookie 分别保存选择。 |
+| 卡片显示「上次」或 `--` | 盈亏和指数分别刷新。「上次」表示沿用当天上一次有效读数，`--` 表示暂无可用数据。打开卡片 **⚙**，点击 **立即更新数据** 可重新查询两项。 |
+| 在哪里看更新时间和完整提示？ | 卡片左下角显示盈亏更新时间和状态。官方 MCP 显示行情日期，将鼠标悬停在日期上可查看查询时间。提示被截断时，悬停在提示上可查看全文。 |
+| 交易后持仓没变 | 在同花顺投资账本 App 中重新上传数据，再刷新卡片。如报告提供账本上传时间，可用它核对同步进度。 |
+| 助手无法查询持仓 | 在插件详情页启用 **持仓报告 Skill**，再到 **设置 → 同花顺持仓 → 登录与账本** 检查登录状态和账本选择。 |
+| 卡片有数值，为什么报告仍然失败？ | 卡片可能显示上次读数。报告只使用本次查询结果，请根据报告中的错误提示处理后重试。 |
+| 为什么只有账本今日盈亏，没有个股日盈亏？ | 插件在 MCP 模式下只显示账本整体的日盈亏。需要个股明细时可切回 Cookie 再查询。 |
+| 怎样关闭 GitHub Star 提示？ | 点击提示旁的 × 即可。带有此功能的版本会在首次成功读取盈亏满 7 天、且至少有 3 天成功读取后，在展开的卡片里提示一次。提示状态保存在本机，清除站点数据或换设备会重置。设置页也有项目和反馈链接。 |
 
-## Known Limitations
+## 已知限制
 
-- Reports currently support ordinary CNY portfolios holding Shanghai/Shenzhen stocks and ETFs. Margin accounts, short positions, B shares and other markets are outside the supported scope.
-- Enter login information only in plugin settings, not in chat or scheduled prompts.
+- 持仓报告目前支持人民币沪深股票及 ETF 普通账本，暂不支持融资融券、空头、B 股及其他市场。
+- 登录信息只填写在插件设置中，不要放进聊天或定时任务提示。
 
 ## Star History
 
 [![Star History Chart for PM25000/dsh-ths-holdings](https://api.star-history.com/svg?repos=PM25000/dsh-ths-holdings&type=Date)](https://www.star-history.com/?repos=PM25000%2Fdsh-ths-holdings&type=date)
 
-## npm Download History
+## npm 累计下载量
 
-[![Cumulative npm downloads for dsh-ths-holdings](https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/assets/npm-download-history.svg)](https://www.npmjs.com/package/dsh-ths-holdings)
+[![dsh-ths-holdings 的 npm 累计下载量](https://raw.githubusercontent.com/PM25000/dsh-ths-holdings/master/assets/npm-download-history.svg)](https://www.npmjs.com/package/dsh-ths-holdings)
 
 ## License
 

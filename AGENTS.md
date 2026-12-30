@@ -3,7 +3,7 @@
 ## 每次任务必须遵守的文档规则
 
 1. **每次都必须检查并更新 `AGENTS.md`。** 开始任务时先通读本文件，结束前对照本次改动和验证结果更新相关说明，补充遗漏并修正过时内容。
-2. **修改 README 前必须先取得用户确认。** 无论涉及 `README.md`、`README.zh.md` 还是两者，都要先列出拟修改的文件、内容和原因，等用户明确确认后再动笔。确认前保持原文件不变。
+2. **修改 README 前必须先取得用户确认。** 涉及 `README.md`、`README.zh.md` 或 `README.en.md` 时，都要先列出拟修改的文件、内容和原因，等用户明确确认后再动笔。确认前保持原文件不变。
 
 ## 项目概况
 
@@ -85,6 +85,8 @@
 - 汇报时列出实际宿主版本、测试范围和未验证项。分开说明模拟账本、打包安装、已安装 Desktop 和真实账号验收。不要用用户日常配置做故障注入。
 
 ## 文档、提交和发布
+
+- 中文首页为 `README.md`，`README.zh.md` 保留完整副本以兼容旧链接和章节锚点，英文版为 `README.en.md`。双语首页引用 `assets/holdings-demo.gif`。打包测试会检查三份文档、语言切换链接、中文副本一致性及动图资源。
 
 - 核对 Awesome DSH Plugin 收录信息时，以[上游条目](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/data/plugins/PM25000__dsh-ths-holdings.yml)和[贡献指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)为准。更新时只改该 YAML，合并后上游自动生成双语 README。描述应区分读取账本与券商实时同步，兼顾悬浮卡片和持仓报告 Skill，提及分时图时注明仅限 Cookie 模式。
 - 申请移除 HTTP 路由提示前，按 [Awesome 路由迁移指南](https://awesome-dsh-plugin.com/guides/dsh-route-admission-and-023-migration/) 核对实际安装来源。确认 npm `latest` 已包含宿主版本限制和全路由准入修复再提收录 PR。

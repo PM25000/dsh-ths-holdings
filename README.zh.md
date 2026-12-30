@@ -1,4 +1,4 @@
-<h1 align="center">dsh-ths-holdings</h1>
+<h1 align="center">同花顺持仓插件 · dsh-ths-holdings</h1>
 
 <p align="center">
   <a href="https://awesome-dsh-plugin.com"><img src="https://awesome-dsh-plugin.com/badge.svg" alt="Awesome DSH Plugin"></a>
@@ -8,11 +8,17 @@
   <img src="https://img.shields.io/badge/license-MIT-ff1493?style=flat-square" alt="MIT">
 </p>
 
-[English](README.md) | 中文
+中文 · [English](README.en.md)　｜　[安装与升级](#安装与升级) · [聊天查询持仓](#聊天查询持仓) · [定时报告](#定时报告)
 
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）桌面端与网页端的**同花顺持仓插件**，直接读取[同花顺投资账本](https://tzzb.10jqka.com.cn)中的持仓，无需逐只添加股票。**悬浮卡片**显示今日盈亏和上证指数，默认每 60 秒刷新一次。**持仓报告 Skill** 支持聊天查询和定时报告。
 
 推荐使用 **Cookie 登录**，可在卡片上查看当日分时图，在持仓报告中查看个股日盈亏。也可选择**同花顺官方 MCP 授权**，无需获取 Cookie。
+
+![在 DSH 中查询持仓、设置工作日定时报告，并在悬浮卡片中查看今日盈亏](assets/holdings-demo.gif)
+
+*演示使用模拟账本。右侧为插件卡片，左侧为报告与定时任务示意。*
+
+如果插件帮你省去了每天截图的步骤，欢迎[在 GitHub 上点个 Star](https://github.com/PM25000/dsh-ths-holdings)。[反馈问题](https://github.com/PM25000/dsh-ths-holdings/issues)时，请隐去账号、凭据和持仓数据。
 
 > [!IMPORTANT]
 > **请将插件升级至 0.4.0 或更高版本。** 同花顺投资账本接口已变更，早于 0.4.0 的插件无法正常获取数据。若持仓查询失败或盈亏不再刷新，请先检查插件版本。
@@ -133,6 +139,7 @@
 | 助手无法查询持仓 | 在插件详情页启用 **持仓报告 Skill**，再到 **设置 → 同花顺持仓 → 登录与账本** 检查登录状态和账本选择。 |
 | 卡片有数值，为什么报告仍然失败？ | 卡片可能显示上次读数。报告只使用本次查询结果，请根据报告中的错误提示处理后重试。 |
 | 为什么只有账本今日盈亏，没有个股日盈亏？ | 插件在 MCP 模式下只显示账本整体的日盈亏。需要个股明细时可切回 Cookie 再查询。 |
+| 怎样关闭 GitHub Star 提示？ | 点击提示旁的 × 即可。带有此功能的版本会在首次成功读取盈亏满 7 天、且至少有 3 天成功读取后，在展开的卡片里提示一次。提示状态保存在本机，清除站点数据或换设备会重置。设置页也有项目和反馈链接。 |
 
 ## 已知限制
 

@@ -175,6 +175,8 @@
     "assets/npm-download-history.svg",
     "README.md",
     "README.zh.md",
+    "README.en.md",
+    "assets/holdings-demo.gif",
     "LICENSE",
     "skills/**/*.md",
     "locale/**/*.json"
