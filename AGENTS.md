@@ -86,7 +86,7 @@
 
 ## 文档、提交和发布
 
-- 中文首页为 `README.md`，`README.zh.md` 保留完整副本以兼容旧链接和章节锚点，英文版为 `README.en.md`。双语首页引用 `assets/holdings-demo.gif`。打包测试会检查三份文档、语言切换链接、中文副本一致性及动图资源。
+- 中文首页为 `README.md`，`README.zh.md` 保留完整副本以兼容旧链接和章节锚点，英文版为 `README.en.md`。双语首页引用 `assets/holdings-demo.gif`。动图使用模拟账本，依次展示放大的悬浮卡片、对话查询和定时报告。更新后在桌面和 390 像素宽的手机视口核对首屏和数字可读性。打包测试会检查三份文档、语言切换链接、中文副本一致性及动图资源。
 
 - 核对 Awesome DSH Plugin 收录信息时，以[上游条目](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/data/plugins/PM25000__dsh-ths-holdings.yml)和[贡献指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)为准。更新时只改该 YAML，合并后上游自动生成双语 README。描述应区分读取账本与券商实时同步，兼顾悬浮卡片和持仓报告 Skill，提及分时图时注明仅限 Cookie 模式。
 - 申请移除 HTTP 路由提示前，按 [Awesome 路由迁移指南](https://awesome-dsh-plugin.com/guides/dsh-route-admission-and-023-migration/) 核对实际安装来源。确认 npm `latest` 已包含宿主版本限制和全路由准入修复再提收录 PR。

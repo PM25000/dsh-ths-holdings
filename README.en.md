@@ -8,35 +8,27 @@
   <img src="https://img.shields.io/badge/license-MIT-ff1493?style=flat-square" alt="MIT">
 </p>
 
-[中文](README.md) · English　｜　[Installation](#installation-and-upgrades) · [Chat](#query-holdings-in-chat) · [Scheduled reports](#schedule-reports)
+[中文](README.md) · English ｜ [Install](#installation-and-upgrades) · [Chat](#query-holdings-in-chat) · [Schedule](#schedule-reports)
 
-The **Tonghuashun holdings plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) Desktop and Web reads your holdings directly from the [Tonghuashun investment ledger](https://tzzb.10jqka.com.cn) (同花顺投资账本). The **floating card** shows today's P&L and the Shanghai Composite Index, refreshing every 60 seconds by default. The **portfolio report Skill** supports chat queries and scheduled reports.
+**Use [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) to read your [Tonghuashun investment ledger](https://tzzb.10jqka.com.cn) and schedule daily portfolio reports.**
 
-We recommend **Cookie sign-in** for intraday charts on the card and daily P&L by stock in reports. You can also use **official Tonghuashun MCP authorization** without a Cookie.
+- 📊 **Track P&L.** See today's P&L and the Shanghai Composite Index on one floating card.
+- 💬 **Ask about your holdings.** Skip screenshots and manual stock entry.
+- ⏰ **Schedule a recap.** Get a report after market close. Enable web search to include relevant news.
+- 🔒 **Read-only access.** The plugin reads synced holdings and never places trades.
 
-![Query holdings in DSH, schedule a weekday report and view the floating P&L card](assets/holdings-demo.gif)
+![Floating P&L card with an intraday chart, followed by a chat query and a scheduled report](assets/holdings-demo.gif)
 
-*The demo uses simulated holdings. The right side shows the plugin card. The report and schedule on the left are illustrative.*
+*The demo uses simulated holdings. Intraday charts require Cookie sign-in. The chat and schedule are examples.*
 
 If the plugin saves you time, consider [starring it on GitHub](https://github.com/PM25000/dsh-ths-holdings). Remove account details, credentials and holdings before [reporting an issue](https://github.com/PM25000/dsh-ths-holdings/issues).
 
 > [!IMPORTANT]
-> **Upgrade to plugin 0.4.0 or later.** A change to the Tonghuashun investment ledger API prevents versions before 0.4.0 from fetching data reliably. If holdings queries fail or P&L stops refreshing, check your plugin version first.
+> **Use plugin 0.4.0 or later.** The Tonghuashun ledger API changed. If queries fail or P&L stops refreshing, check your plugin version first.
 >
-> **On DSH 0.3.x starting with 0.3.0-rc.1, we recommend upgrading to plugin 0.5.1.** Its HTTP endpoints require an authenticated DSH owner session.
+> **DSH 0.3.x starting with 0.3.0-rc.1** — We recommend **0.5.1**. Its HTTP endpoints require an authenticated DSH owner session.
 >
-> **On DSH 0.2.x, upgrade to plugin 0.4.0 or keep it if already installed.** This version lacks DSH route admission, so use it only in a trusted environment and keep it off the public internet. If you cannot upgrade DSH yet, follow these steps to install 0.4.0.
->
-> - **Desktop** — Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.4.0**. If this option is unavailable, uninstall the old plugin, then use **Add plugin** to install `dsh-ths-holdings@0.4.0`.
-> - **Web** — Run `dsh plugin --profile web add dsh-ths-holdings@0.4.0` on the computer running DSH.
->
-> Fully quit and restart DSH after upgrading. Check your account and portfolio. If you use the card, open ⚙ and click **立即更新数据** (Refresh now).
-
-## Screenshot
-
-![Daily P&L, intraday chart and Shanghai Composite in Cookie mode](assets/screenshot.png)
-
-*The screenshot shows Cookie mode. Official MCP provides daily P&L without an intraday chart.*
+> **DSH 0.2.x** — Use **0.4.0**. It lacks DSH route admission. Use it only in a trusted environment and keep it off the public internet. See [installation and upgrades](#installation-and-upgrades).
 
 ## Version compatibility
 
@@ -53,7 +45,7 @@ Desktop and Web manage their plugins separately. Install the plugin where you us
 
 - **Desktop** Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.5.1**. For a new installation, enter `dsh-ths-holdings@0.5.1` in **Add plugin**. Confirm that you trust the plugin, click **Install**, then **Enable now**. If prompted, fully quit Desktop and reopen it.
 - **Web** Run `dsh plugin --profile web add dsh-ths-holdings@0.5.1` on the computer hosting DSH.
-- **DSH 0.2.x** Keep your existing 0.4.0 installation. To reinstall, enter `dsh-ths-holdings@0.4.0` on Desktop or run `dsh plugin --profile web add dsh-ths-holdings@0.4.0` for Web.
+- **DSH 0.2.x** Keep your existing 0.4.0 installation. On Desktop, open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.4.0**. If unavailable, uninstall the old plugin and enter `dsh-ths-holdings@0.4.0` in **Add plugin**. Run `dsh plugin --profile web add dsh-ths-holdings@0.4.0` for Web.
 
 If you installed by package name and the plugin page has a **Versions** section, select **Check again** to look for updates. See the [DSH plugin update guide](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/client/ui-plugin-manager/README.md#updating-a-bundle).
 
@@ -65,8 +57,8 @@ On the plugin page, you can enable the **Portfolio report Skill** and the **Tong
 
 ### Sign-in and portfolio
 
-- **Cookie sign-in (recommended)** — Click **自动获取 Cookie** and sign in to your investment ledger in the Edge or Chrome window. The plugin saves the Cookie and closes the window automatically. If MCP is active, first click **切回 Cookie** (Switch to Cookie).
-- **Official MCP (optional)** — Click **连接同花顺官方 MCP（没有分时图）**, then **打开同花顺授权页** to authorize access. You can check holdings, daily portfolio P&L and the Shanghai Composite. Intraday charts and daily P&L by stock are unavailable in this mode.
+- **Cookie sign-in (recommended)** — Enables intraday charts and daily P&L by stock. Click **自动获取 Cookie** and sign in to your investment ledger in the Edge or Chrome window. The plugin saves the Cookie and closes the window automatically. If MCP is active, first click **切回 Cookie** (Switch to Cookie).
+- **Official MCP (optional)** — No Cookie is required. Click **连接同花顺官方 MCP（没有分时图）**, then **打开同花顺授权页** to authorize access. You can check holdings, daily portfolio P&L and the Shanghai Composite. Intraday charts and daily P&L by stock are unavailable in this mode.
 
 The plugin selects a single portfolio automatically. If you have several, choose one under **选择账本**. Switching to Cookie keeps your MCP authorization. Each source remembers its own selection, so check the portfolio after switching.
 
@@ -85,6 +77,12 @@ The plugin selects a single portfolio automatically. If you have several, choose
 If you cannot copy the Cookie, use **自动获取 Cookie** instead.
 
 </details>
+
+### Screenshot
+
+![Daily P&L, intraday chart and Shanghai Composite in Cookie mode](assets/screenshot.png)
+
+*The screenshot shows Cookie mode. Official MCP provides daily P&L without an intraday chart.*
 
 ### Card settings
 
