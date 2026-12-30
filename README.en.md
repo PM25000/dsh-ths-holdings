@@ -23,7 +23,7 @@ If the plugin saves you time, consider [starring it on GitHub](https://github.co
 > [!IMPORTANT]
 > **Upgrade to plugin 0.4.0 or later.** A change to the Tonghuashun investment ledger API prevents versions before 0.4.0 from fetching data reliably. If holdings queries fail or P&L stops refreshing, check your plugin version first.
 >
-> **On DSH 0.3.x starting with 0.3.0-rc.1, we recommend upgrading to plugin 0.5.0.** Its HTTP endpoints require an authenticated DSH owner session.
+> **On DSH 0.3.x starting with 0.3.0-rc.1, we recommend upgrading to plugin 0.5.1.** Its HTTP endpoints require an authenticated DSH owner session.
 >
 > **On DSH 0.2.x, upgrade to plugin 0.4.0 or keep it if already installed.** This version lacks DSH route admission, so use it only in a trusted environment and keep it off the public internet. If you cannot upgrade DSH yet, follow these steps to install 0.4.0.
 >
@@ -42,17 +42,17 @@ If the plugin saves you time, consider [starring it on GitHub](https://github.co
 
 | DSH version | Plugin version | Test coverage |
 | --- | --- | --- |
-| 0.3.x starting with 0.3.0-rc.1 | 0.5.0 | Packed installation tests on 0.3.0-rc.1, rc.2 and rc.3. Web and Desktop integration tests on 0.3.0-rc.1. |
+| 0.3.x starting with 0.3.0-rc.1 | 0.5.1 | Packed installation tests on 0.3.0-rc.1, rc.2 and rc.3. |
 | 0.2.x | Stay on 0.4.0 | Previously tested on 0.2.1-rc.2 and 0.2.2-rc.5. |
 
-If you supply your own Node.js runtime for plugin 0.5.0, use a version matching `^24.22.3 || >=26.13.1`. Do not use a compatibility exemption to run plugin 0.5.0 on an older DSH host.
+If you supply your own Node.js runtime for plugin 0.5.1, use a version matching `^24.22.3 || >=26.13.1`. Do not use a compatibility exemption to run plugin 0.5.1 on an older DSH host.
 
 ## Installation and upgrades
 
 Desktop and Web manage their plugins separately. Install the plugin where you use it.
 
-- **Desktop** Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.5.0**. For a new installation, enter `dsh-ths-holdings@0.5.0` in **Add plugin**. Confirm that you trust the plugin, click **Install**, then **Enable now**. If prompted, fully quit Desktop and reopen it.
-- **Web** Run `dsh plugin --profile web add dsh-ths-holdings@0.5.0` on the computer hosting DSH.
+- **Desktop** Open **Plugins → Tonghuashun holdings plugin** and select **Update to 0.5.1**. For a new installation, enter `dsh-ths-holdings@0.5.1` in **Add plugin**. Confirm that you trust the plugin, click **Install**, then **Enable now**. If prompted, fully quit Desktop and reopen it.
+- **Web** Run `dsh plugin --profile web add dsh-ths-holdings@0.5.1` on the computer hosting DSH.
 - **DSH 0.2.x** Keep your existing 0.4.0 installation. To reinstall, enter `dsh-ths-holdings@0.4.0` on Desktop or run `dsh plugin --profile web add dsh-ths-holdings@0.4.0` for Web.
 
 If you installed by package name and the plugin page has a **Versions** section, select **Check again** to look for updates. See the [DSH plugin update guide](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/client/ui-plugin-manager/README.md#updating-a-bundle).
@@ -139,7 +139,7 @@ Ask the assistant to confirm the portfolio name and next run time. Check the por
 | The assistant cannot query holdings | Enable **Portfolio report Skill** in the plugin details. Check **Settings → Tonghuashun holdings → Sign-in and portfolio** for the active account and portfolio. |
 | Why did the report fail when the card still shows values? | The card may show an earlier reading. Reports use only the current query. Follow the error message in the report and try again. |
 | Why is daily P&L available for the portfolio but missing for individual stocks? | In MCP mode, the plugin shows daily P&L only for the portfolio as a whole. Switch to Cookie and query again for per-stock figures. |
-| How do I dismiss the GitHub Star invitation? | Select ×. In builds with this feature, the expanded card shows the invitation once, at least seven days after the first successful P&L reading and after readings on three distinct days. The flag is stored locally. Clearing site data or switching devices resets it. Project and feedback links are also available in Settings. |
+| How do I dismiss the GitHub Star invitation? | Select ×. Starting in 0.5.1, the expanded card shows the invitation once, at least seven days after the first successful P&L reading and after readings on three distinct days. The flag is stored locally. Clearing site data or switching devices resets it. Project and feedback links are also available in Settings. |
 
 ## Known Limitations
 

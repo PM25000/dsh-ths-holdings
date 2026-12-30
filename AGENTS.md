@@ -32,7 +32,7 @@
 - `tsdown.config.ts` 分别生成 Node ESM 和由宿主加载的浏览器 CJS。保持 `react` 与 `react/jsx-runtime` 由宿主一起提供，避免 React 18/19 混用导致 `ReactCurrentOwner` 错误。
 - 扩展兼容范围时一起核对 `package.json` 的导出、peer 依赖、`pnpm-lock.yaml`、安装测试的宿主矩阵和双语 README。开发依赖只代表基线宿主。
 - 调整最低兼容版本时，核对双语 README 的 `[!IMPORTANT]`、兼容表、安装命令及 FAQ。保留同花顺接口变更导致的 0.4.0 升级提示和旧版 DSH 的安装步骤。桌面端和网页端均按 DSH 版本指定插件版本，区分 DSH 会话权限与同花顺登录问题。拟改文案仍须先交用户审核。
-- 插件 0.5.0 要求 DSH `>=0.3.0-rc.1 <0.4.0-0`。显式 `engines.dsh` 优先于 DSH peer 范围，`>=0.3.0` 会排除 `0.3.0-rc.*`。用 `evaluatePluginCompatibility` 检查不支持的版本，再验证支持版本的实际安装和路由准入。DSH 0.2 用户暂时保留 `dsh-ths-holdings@0.4.0` 时，应明确旧版缺少原生路由准入，仅在受信环境中使用。
+- 插件 0.5.1 要求 DSH `>=0.3.0-rc.1 <0.4.0-0`。显式 `engines.dsh` 优先于 DSH peer 范围，`>=0.3.0` 会排除 `0.3.0-rc.*`。用 `evaluatePluginCompatibility` 检查不支持的版本，再验证支持版本的实际安装和路由准入。DSH 0.2 用户暂时保留 `dsh-ths-holdings@0.4.0` 时，应明确旧版缺少原生路由准入，仅在受信环境中使用。
 
 ## 项目链接与一次性邀请
 
