@@ -3,7 +3,7 @@
 ## 每次任务必须遵守的文档规则
 
 1. **每次都必须检查并更新 `AGENTS.md`。** 开始任务时先通读本文件，结束前对照本次改动和验证结果更新相关说明，补充遗漏并修正过时内容。
-2. **修改 README 前必须先取得用户确认。** 无论涉及 `README.md`、`README.zh.md` 还是两者，都要先列出拟修改的文件、内容和原因，等用户明确确认后再动笔。确认前保持原文件不变。
+2. **修改 README 前必须先取得用户确认。** 涉及 `README.md`、`README.zh.md` 或 `README.en.md` 时，都要先列出拟修改的文件、内容和原因，等用户明确确认后再动笔。确认前保持原文件不变。
 
 ## 项目概况
 
@@ -32,7 +32,13 @@
 - `tsdown.config.ts` 分别生成 Node ESM 和由宿主加载的浏览器 CJS。保持 `react` 与 `react/jsx-runtime` 由宿主一起提供，避免 React 18/19 混用导致 `ReactCurrentOwner` 错误。
 - 扩展兼容范围时一起核对 `package.json` 的导出、peer 依赖、`pnpm-lock.yaml`、安装测试的宿主矩阵和双语 README。开发依赖只代表基线宿主。
 - 调整最低兼容版本时，核对双语 README 的 `[!IMPORTANT]`、兼容表、安装命令及 FAQ。保留同花顺接口变更导致的 0.4.0 升级提示和旧版 DSH 的安装步骤。桌面端和网页端均按 DSH 版本指定插件版本，区分 DSH 会话权限与同花顺登录问题。拟改文案仍须先交用户审核。
-- 插件 0.5.0 要求 DSH `>=0.3.0-rc.1 <0.4.0-0`。显式 `engines.dsh` 优先于 DSH peer 范围，`>=0.3.0` 会排除 `0.3.0-rc.*`。用 `evaluatePluginCompatibility` 检查不支持的版本，再验证支持版本的实际安装和路由准入。DSH 0.2 用户暂时保留 `dsh-ths-holdings@0.4.0` 时，应明确旧版缺少原生路由准入，仅在受信环境中使用。
+- 插件 0.5.1 要求 DSH `>=0.3.0-rc.1 <0.4.0-0`。显式 `engines.dsh` 优先于 DSH peer 范围，`>=0.3.0` 会排除 `0.3.0-rc.*`。用 `evaluatePluginCompatibility` 检查不支持的版本，再验证支持版本的实际安装和路由准入。DSH 0.2 用户暂时保留 `dsh-ths-holdings@0.4.0` 时，应明确旧版缺少原生路由准入，仅在受信环境中使用。
+
+## 项目链接与一次性邀请
+
+- 设置页的 GitHub 和反馈链接位于 `src/client/components.tsx`，仅启用 Skill 也应显示。链接只在用户点击时打开，不自动加星，不携带账本标识、凭据或查询参数。
+- `src/client/support.ts` 只在本机记录首次使用时间、最近计数的北京时间日期和累计天数（上限 3）。从首次成功读取盈亏满 7 天且已使用至少 3 天后，在展开卡片上邀请一次。后台、过期、缓存和错误读数不触发。展示后或从设置页访问仓库后只保留完成标志。清除站点数据会重置。邀请逻辑不发送网络请求。
+- 回归检查 `tests/support.spec.ts`、`tests/client-login.spec.ts` 和 `tests/client-preferences.spec.ts`。用模拟账本核对展开、收起、窄屏、设置页和重新加载。演示中的报告为示意，不能用真实持仓。
 
 ## 登录、切换账号与请求恢复
 
@@ -79,6 +85,8 @@
 - 汇报时列出实际宿主版本、测试范围和未验证项。分开说明模拟账本、打包安装、已安装 Desktop 和真实账号验收。不要用用户日常配置做故障注入。
 
 ## 文档、提交和发布
+
+- 中文首页为 `README.md`，`README.zh.md` 保留完整副本以兼容旧链接和章节锚点，英文版为 `README.en.md`。双语首页引用 `assets/holdings-demo.gif`。动图使用模拟账本，依次展示放大的悬浮卡片、对话查询和定时报告。首幕标明加速演示，按模拟交易时间同步更新分时线、盈亏、指数涨跌幅和时间，收盘盈亏应与对话示例一致。更新后在桌面和 390 像素宽的手机视口核对首屏和数字可读性。快速安装保留旧版 DSH 的可见提示，详细升级步骤与分类 FAQ 使用折叠区。核对中英文导航时同时检查折叠内容与原有章节锚点。打包测试会检查三份文档、语言切换链接、中文副本一致性及动图资源。
 
 - 核对 Awesome DSH Plugin 收录信息时，以[上游条目](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/data/plugins/PM25000__dsh-ths-holdings.yml)和[贡献指南](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md)为准。更新时只改该 YAML，合并后上游自动生成双语 README。描述应区分读取账本与券商实时同步，兼顾悬浮卡片和持仓报告 Skill，提及分时图时注明仅限 Cookie 模式。
 - 申请移除 HTTP 路由提示前，按 [Awesome 路由迁移指南](https://awesome-dsh-plugin.com/guides/dsh-route-admission-and-023-migration/) 核对实际安装来源。确认 npm `latest` 已包含宿主版本限制和全路由准入修复再提收录 PR。

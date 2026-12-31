@@ -11,3 +11,16 @@
 .input { box-sizing: border-box; width: 220px; max-width: 100%; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-primary, #8886); border-radius: 8px; color: inherit; background: var(--dsw-alias-bg-base, transparent); font: inherit; }
 .save { align-self: flex-start; padding: 8px 18px; border: 1px solid var(--dsw-alias-border-primary, #8886); border-radius: 8px; color: inherit; background: var(--dsw-alias-bg-base, transparent); cursor: pointer; font: inherit; }
 .save:disabled { opacity: 0.5; cursor: default; }
+
+.support {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--dsw-alias-border-primary, #8886);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.support p { width: 100%; }
+.support a { color: inherit; text-underline-offset: 3px; }

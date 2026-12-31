@@ -49,6 +49,9 @@ function components() {
     fetch: async (url: string) => {
       requests++
       if (url === '/api/stock-pnl/selection') return {ok:true,json:async()=>({fund_key:''})}
+      if (url === '/api/stock-pnl/portfolios') return { ok: true, json: async () => [] }
+      if (url === '/api/stock-pnl/verify') return { ok: true, json: async () => ({ configured: false, valid: false }) }
+      if (url === '/api/stock-pnl/acquire/status') return { ok: true, json: async () => ({ state: 'idle' }) }
       pnlRequests++
       if (failed) throw new Error('offline')
       return { ok: true, json: async () => ({ pnl_pct: 1, pnl_yk: 10, sh_pct: 0, chart_data: [], updated_at: '2026-10-18T01:00:00Z', error: '', token_expired: false, poll_ms: 60_000 }) }
@@ -162,4 +165,26 @@ it('loads the overlay only for its own component and preserves its snapshot when
   assert.equal(h.timers.size,0)
   await act(async()=>form.update({value:{pollMs:1000,showCard:true}}))
   assert.equal(h.pnlRequests(),1,'Visibility preference cannot enable a disabled card component')
+})
+
+it('offers GitHub and issue links even in Skill-only settings without polling the card', async t => {
+  const h = components()
+  const Store = h.ComponentStore as unknown as new () => { update(state: {card:boolean;skill:boolean;revision:number}):void }
+  const store = new Store()
+  store.update({ card: false, skill: true, revision: 1 })
+  let view: ReturnType<typeof TestRenderer.create>
+  await act(async () => {
+    view = TestRenderer.create(React.createElement(h.ComponentPreferences, {
+      components: store, preferences: new Form(), t: (key: string) => key,
+      onSaveCookie: async () => {}, onSaveFundKey: async () => {},
+    }))
+  })
+  t.after(async () => { await act(async () => view.unmount()) })
+  const links = view.root.findAllByType('a').filter(node => node.props.href.startsWith('https://github.com/'))
+  assert.deepEqual(links.map(node => node.props.href), [
+    'https://github.com/PM25000/dsh-ths-holdings',
+    'https://github.com/PM25000/dsh-ths-holdings/issues',
+  ])
+  assert.ok(links.every(node => node.props.rel === 'noopener noreferrer'))
+  assert.equal(h.pnlRequests(), 0)
 })

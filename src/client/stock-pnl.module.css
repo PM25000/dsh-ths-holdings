@@ -526,3 +526,27 @@
 .stale {
   opacity: 0.75;
 }
+
+.invite {
+  contain: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-top: 1px solid #ffffff26;
+  padding-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.invite a { flex: 1; min-width: 0; color: inherit; text-underline-offset: 3px; }
+.invite button {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 18px;
+  color: inherit;
+  cursor: pointer;
+}
+.invite button:hover { background: #ffffff1a; }

@@ -37,6 +37,7 @@ async function card(t: TestContext, options: {
   /** Pre-seed the persisted snapshot so the card starts warm, as after a reload. */
   cachedSnapshot?: unknown
   scope?: string
+  hidden?: boolean
   clock?: () => number
   /**
    * A `localStorage` backing map to reuse across mounts.
@@ -116,7 +117,7 @@ async function card(t: TestContext, options: {
     const hooks = {}
     ;(function(require, exports) { ${polling} })(require, hooks)
     ;(function(require) { ${compiled} })(id => id === './useCardPolling.ts' ? hooks : require(id))\n})`, {
-    fetch, AbortController,
+    fetch, AbortController, document: { hidden: options.hidden ?? false },
     Date: options.clock ? class extends Date {
       constructor(iso?: string) { super(iso ?? options.clock!()) }
       static now() { return options.clock!() }
@@ -1037,4 +1038,66 @@ it('expires an open card at Shanghai midnight even when the next poll fails', as
   await ui.poll()
   assert.deepEqual(ui.pnlParts(), ['--'])
   assert.equal(ui.stored.has('stock-pnl-last-snapshot'), false)
+})
+
+describe('GitHub invitation', () => {
+  const first = Date.parse('2026-12-01T01:30:00Z')
+  const day = 86_400_000
+  it('waits for 3 distinct successful days and a full week, then stays dismissed on reload', async t => {
+    const storage = new Map<string, string>()
+    let now = first
+    const opts = { clock: () => now, storage }
+    const c = await card(t, opts)
+    await c.poll()
+    now += day
+    c.host.snapshotError = 'offline'
+    await c.poll()
+    now = first + 7 * day
+    c.host.snapshotError = ''
+    await c.poll()
+    assert.doesNotMatch(c.text(), /GitHub Star/)
+    now += day
+    await c.collapse()
+    await c.poll()
+    assert.doesNotMatch(c.text(), /GitHub Star/)
+    await c.expand()
+    assert.match(c.text(), /GitHub Star/)
+    assert.match(c.text(), /https:\/\/github.com\/PM25000\/dsh-ths-holdings/)
+    await c.click('×')
+    await c.poll()
+    assert.doesNotMatch(c.text(), /GitHub Star/)
+    assert.doesNotMatch((await card(t, opts)).text(), /GitHub Star/)
+    assert.ok(c.calls.every(url => url.startsWith('/api/stock-pnl')))
+  })
+
+  it('does not consume the invitation in a background tab', async t => {
+    const storage = new Map([['dsh-ths-holdings:star-invite', JSON.stringify({
+      first, last: '2026-12-03', days: 3,
+    })]])
+    const opts = { storage, clock: () => first + 8 * day }
+    assert.doesNotMatch((await card(t, { ...opts, hidden: true })).text(), /GitHub Star/)
+    assert.match((await card(t, opts)).text(), /GitHub Star/)
+    assert.doesNotMatch((await card(t, opts)).text(), /GitHub Star/)
+  })
+
+  it('never prompts early, during setup, or on stale P&L', async t => {
+    let now = first
+    const c = await card(t, { clock: () => now })
+    now += day
+    await c.poll()
+    now = first + 7 * day - 1
+    await c.poll()
+    assert.doesNotMatch(c.text(), /GitHub Star/)
+    await c.toggle()
+    now++
+    await c.poll()
+    assert.doesNotMatch(c.text(), /GitHub Star/)
+    c.host.pnlUnavailable = true
+    await c.poll()
+    await c.toggle()
+    assert.doesNotMatch(c.text(), /GitHub Star/)
+    c.host.pnlUnavailable = false
+    await c.poll()
+    assert.match(c.text(), /GitHub Star/)
+  })
 })
